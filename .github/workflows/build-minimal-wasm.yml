@@ -66,7 +66,7 @@ jobs:
         variant: ${{ fromJSON(needs.plan-onnx.outputs.variants) }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
 
@@ -74,7 +74,7 @@ jobs:
         uses: pnpm/action-setup@v6
 
       - name: Set up Node.js
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
           cache: pnpm
@@ -89,7 +89,7 @@ jobs:
 
       - name: Restore cached Emscripten SDK (${{ env.PINNED_EMSDK_VERSION }})
         id: emsdk-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ${{ runner.temp }}/emsdk
           key: fluentread-emsdk-${{ runner.os }}-${{ env.PINNED_EMSDK_VERSION }}
@@ -109,7 +109,7 @@ jobs:
 
       - name: Restore cached Binaryen (${{ env.PINNED_BINARYEN_TAG }})
         id: binaryen-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ${{ runner.temp }}/binaryen-${{ env.PINNED_BINARYEN_TAG }}
           key: fluentread-binaryen-${{ runner.os }}-${{ env.PINNED_BINARYEN_TAG }}
@@ -213,7 +213,7 @@ jobs:
           ' "${report_path}"
 
       - name: Upload minimal ONNX WASM artifact (${{ matrix.variant }})
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: minimal-wasm-onnx-${{ matrix.variant }}
           path: .wxt/minimal-wasm/onnx-${{ matrix.variant }}/**
@@ -226,7 +226,7 @@ jobs:
     timeout-minutes: 90
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
 
@@ -234,7 +234,7 @@ jobs:
         uses: pnpm/action-setup@v6
 
       - name: Set up Node.js
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
           cache: pnpm
@@ -249,7 +249,7 @@ jobs:
 
       - name: Restore cached Emscripten SDK (${{ env.PINNED_EMSDK_VERSION }})
         id: emsdk-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ${{ runner.temp }}/emsdk
           key: fluentread-emsdk-${{ runner.os }}-${{ env.PINNED_EMSDK_VERSION }}
@@ -269,7 +269,7 @@ jobs:
 
       - name: Restore cached Binaryen (${{ env.PINNED_BINARYEN_TAG }})
         id: binaryen-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ${{ runner.temp }}/binaryen-${{ env.PINNED_BINARYEN_TAG }}
           key: fluentread-binaryen-${{ runner.os }}-${{ env.PINNED_BINARYEN_TAG }}
@@ -333,7 +333,7 @@ jobs:
           ' "${report_path}"
 
       - name: Upload minimal wllama WASM artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: minimal-wasm-wllama
           path: .wxt/minimal-wasm/wllama/**
