@@ -1713,6 +1713,8 @@ export default defineConfig({
                 'src/ui/components/FrMorphIcon.vue',
                 'src/features/image-translation/core/technicalTokens.ts',
                 'src/ui/i18n/elementPlusLocale.ts',
+                'src/core/translation/streamPreviewFilter.ts',
+                'src/features/full-page-translation/content/streamingPreview.ts',
             ],
             exclude: ['**/*.d.ts'],
             thresholds: {

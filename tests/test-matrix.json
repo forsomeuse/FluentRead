@@ -834,7 +834,9 @@
       "tests/ocrPipelineAudit.test.ts",
       "tests/elementPlusLocale.test.ts",
       "tests/uiI18nShadowLang.test.ts",
-      "tests/i18nUiCopyBudget.test.ts"
+      "tests/i18nUiCopyBudget.test.ts",
+      "tests/tokenStreamingCore.test.ts",
+      "tests/tokenStreamingUi.test.ts"
     ],
     "functional": [
       "tests/affectedTests.test.ts",
