@@ -963,6 +963,8 @@ export const SHARED_CONTENT_BRIDGE_TARGETS: readonly SharedContentBridgeTarget[]
         localFiles: [
             'src/core/site-adaptation/catalog.ts',
             'src/core/site-adaptation/compiler.ts',
+            'src/core/site-adaptation/selectorAnalysis.ts',
+            'src/core/site-adaptation/urlRuleMatch.ts',
             'src/core/site-adaptation/facebookPublicPostDialogLabel.ts',
             'src/core/site-adaptation/facebookPublicPostReplySummary.ts',
             'src/core/site-adaptation/facebookPublicPostControls.ts',
@@ -994,9 +996,13 @@ export const SHARED_CONTENT_BRIDGE_TARGETS: readonly SharedContentBridgeTarget[]
         localFiles: [
             'src/core/language/detect.ts',
             'src/core/language/identify.ts',
+            'src/core/language/latinProseRules.ts',
+            'src/core/language/embeddedLatin.ts',
+            'src/core/language/embeddedLatinRules.ts',
             'src/core/language/chineseVariants.ts',
             'src/core/language/chineseText.ts',
             'src/core/language/statistical.ts',
+            'src/core/language/statisticalLexicon.ts',
             'src/core/language/functionWordData.ts',
             'src/core/language/technicalTokens.ts',
             'src/core/language/lexicon.ts',
@@ -1036,6 +1042,8 @@ export const SHARED_CONTENT_BRIDGE_TARGETS: readonly SharedContentBridgeTarget[]
             'src/core/config/interfaceAppearance.ts',
             'src/core/config/interfaceSkinRandom.ts',
             'src/core/hotkey/index.ts',
+            'src/core/hotkey/constants.ts',
+            'src/core/hotkey/matching.ts',
             'src/core/config/areaTranslation.ts',
             'src/core/config/sectionTranslation.ts',
             'src/services/translation/errors.ts',
@@ -1140,13 +1148,19 @@ export const SHARED_CONTENT_BRIDGE_TARGETS: readonly SharedContentBridgeTarget[]
     defineBridgeBundle('text-processing', {
         localFiles: [
             'src/core/glossary/match.ts',
+            'src/core/glossary/matchScope.ts',
+            'src/core/glossary/matchBoundaries.ts',
+            'src/core/glossary/matchAutomaton.ts',
+            'src/core/glossary/matchLibraryCache.ts',
             'src/core/glossary/protection.ts',
             'src/core/glossary/commonWebTerms.ts',
             'src/core/glossary/transfer.ts',
             'src/core/glossary/revisionMemo.ts',
             'src/core/privacy/detect.ts',
+            'src/core/privacy/detectTrie.ts',
             'src/core/harness/evidence.ts',
             'src/core/personal-corrections/matching.ts',
+            'src/core/personal-corrections/materialId.ts',
             'src/core/personal-corrections/model.ts',
             'src/core/personal-corrections/store.ts',
             'src/core/translation/documentLiterals.ts',
@@ -1158,6 +1172,7 @@ export const SHARED_CONTENT_BRIDGE_TARGETS: readonly SharedContentBridgeTarget[]
             'src/core/translation/slotProtocol.ts',
             'src/core/translation/documentMathProtection.ts',
             'src/core/xml/safeXml.ts',
+            'src/core/xml/safeXmlParser.ts',
         ],
         aliasLocalFiles: [
             'src/core/personal-corrections/public.ts',
@@ -1311,6 +1326,7 @@ const SHARED_TEXT_PROCESSING_CHUNK_PATTERN = buildChunkModulePattern([
     ...(SHARED_CONTENT_BRIDGE_TARGETS.find((target) => target.entryName === 'shared-text-processing')?.localFiles ?? []),
     'src/core/glossary/index.ts',
     'src/core/glossary/tbx.ts',
+    'src/core/glossary/tbxParseHelpers.ts',
     'src/core/personal-corrections/public.ts',
 ]);
 

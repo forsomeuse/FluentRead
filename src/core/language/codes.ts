@@ -77,6 +77,7 @@ function titleCase(value: string): string {
 
 /** 解析语言标签结构；不符合主语言、脚本、地区顺序约束或含空子标签时返回 undefined。 */
 export function parseLanguageTag(value: unknown): ParsedLanguageTag | undefined {
+    // 步骤 1：校验输入类型、按分隔符拆分并验证主语言与可选扩展语言子标签。
     if (typeof value !== 'string') return undefined;
     const subtags = value.trim().replace(/_/gu, '-').split('-');
     const primary = subtags[0]!.toLowerCase();
@@ -92,6 +93,7 @@ export function parseLanguageTag(value: unknown): ParsedLanguageTag | undefined 
     }
     const chinese = (LANGUAGE_ALIASES[tag.language] ?? tag.language) === 'zh';
 
+    // 步骤 2：按顺序校验脚本、地区、旧式简繁标签、变体以及 RFC 5646 扩展/私有段。
     let variantsStarted = false;
     let variants: Set<string> | undefined;
     let extensions: Set<string> | undefined;
@@ -136,6 +138,8 @@ export function parseLanguageTag(value: unknown): ParsedLanguageTag | undefined 
         }
         return undefined;
     }
+
+    // 步骤 3：全部子标签合法，返回解析结构。
     return tag;
 }
 
@@ -150,9 +154,13 @@ export function resolveChineseScriptFromSubtags(tag: ParsedLanguageTag): Chinese
     return tag.region ? CHINESE_REGION_SCRIPTS[tag.region] : undefined;
 }
 
+/** 将已解析语言标签映射为规范代码（处理别名、中文简繁与非默认脚本保留）。 */
 function normalizeParsedTag(tag: ParsedLanguageTag, bareChineseDefault: ChineseScriptSubtag | undefined): string {
+    // 步骤 1：映射 ISO 别名并剔除未知占位子标签。
     const language = LANGUAGE_ALIASES[tag.language] ?? tag.language;
     if (UNKNOWN_LANGUAGE_SUBTAGS.has(language)) return '';
+
+    // 步骤 2：中文单独按脚本/地区/默认值规则收敛，其余语言仅保留非默认脚本。
     if (language === 'zh') {
         const script = resolveChineseScriptFromSubtags(tag);
         if (script) return `zh-${script}`;
@@ -170,16 +178,20 @@ const NORMALIZE_CACHE_MAX_LENGTH = 64;
 const configuredCodeCache = new Map<string, string>();
 const detectedCodeCache = new Map<string, string>();
 
+/** 通过有界缓存执行语言标签规范化，避免热路径重复拆分与正则校验。 */
 function normalizeCached(
     cache: Map<string, string>,
     value: unknown,
     bareChineseDefault: ChineseScriptSubtag | undefined,
 ): string {
+    // 步骤 1：短字符串命中缓存时直接返回。
     const cacheable = typeof value === 'string' && value.length <= NORMALIZE_CACHE_MAX_LENGTH;
     if (cacheable) {
         const cached = cache.get(value);
         if (cached !== undefined) return cached;
     }
+
+    // 步骤 2：执行标签解析与规范化并按上限淘汰最旧缓存项。
     const tag = parseLanguageTag(value);
     const normalized = tag ? normalizeParsedTag(tag, bareChineseDefault) : '';
     if (cacheable) {

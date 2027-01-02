@@ -43,11 +43,13 @@ function nextNodeAfter(node: Node, root: Element): Node | null {
 
 /** 有界读取元素原生文本，跳过扩展自有译文节点。 */
 function readNativeText(root: Element, maxNodes = MAX_TEXT_NODES): string {
+    // 步骤 1：从首子节点启动受节点上限约束的迭代深度优先遍历。
     let text = '';
     let node: Node | null = root.firstChild;
     let visited = 0;
     while (node && node !== root) {
         if (++visited > maxNodes) break;
+        // 步骤 2：剪枝跳过扩展自有译文子树，累加原生文本后归一化空白。
         if (node.nodeType === 1 && (node as Element).matches(OWNED_SELECTOR)) {
             node = nextNodeAfter(node, root);
             continue;
@@ -66,6 +68,7 @@ function compactLower(value: string): string {
     return value.replace(/\s+/gu, '').toLowerCase();
 }
 
+/** 从站内相对主页路径提取小写句柄名，排除保留系统路由。 */
 function extractProfileHandle(href: string): string | null {
     const match = PROFILE_HREF_PATTERN.exec(href);
     if (!match) return null;
@@ -80,11 +83,13 @@ function hasProseAncestor(element: Element): boolean {
 
 /** 在有界容器内查找与当前主页链接同句柄的 @handle 文本或头像 alt 佐证，跳过当前链接与正文子树。 */
 function containerHasPairedHandle(container: Element, anchor: Element, expectedHandle: string): boolean {
+    // 步骤 1：初始化目标 `@handle` 并启动受节点上限约束的迭代遍历。
     const target = `@${expectedHandle}`;
     let node: Node | null = container.firstChild;
     let visited = 0;
     while (node && node !== container) {
         if (++visited > MAX_SCAN_NODES) return false;
+        // 步骤 2：跳过自身链接、自有译文与显式正文子树，核验头像 alt、兄弟链接或叶文本句柄。
         if (node === anchor
             || (node.nodeType === 1
                 && ((node as Element).matches(OWNED_SELECTOR) || (node as Element).matches(EXPLICIT_BODY_PROSE_SELECTOR)))) {
@@ -116,7 +121,9 @@ function containerHasPairedHandle(container: Element, anchor: Element, expectedH
     return false;
 }
 
+/** 检查主页链接自身子元素或至多 4 层紧凑祖先内是否存在同句柄 `@handle` 佐证。 */
 function hasPairedHandleProof(anchor: Element, handle: string): boolean {
+    // 步骤 1：先检查同一链接内是否并排包含显示名与 @handle 子元素。
     const target = `@${handle}`;
     // 侧栏「相关用户」中同一 <a> 内同时包含显示名与 @handle 子元素。
     if (anchor.childElementCount >= 2) {
@@ -125,6 +132,7 @@ function hasPairedHandleProof(anchor: Element, handle: string): boolean {
             if (compactLower(readNativeText(child, 16)) === target) return true;
         }
     }
+    // 步骤 2：逐层上溯至容器边界，查找配对的 @handle 或头像 alt。
     let container = anchor.parentElement;
     for (let depth = 0; container && depth < MAX_PAIR_ANCESTORS; depth += 1) {
         if (CONTAINER_STOP_TAGS.has(container.localName) || container.getAttribute('role') === 'dialog') break;
@@ -136,10 +144,12 @@ function hasPairedHandleProof(anchor: Element, handle: string): boolean {
 
 /** 核验个人主页头部等无 <a> 包裹的显示名节点：非正文块、自身短文本且相邻兄弟为纯 @handle。 */
 function isUnlinkedProfileName(element: Element): boolean {
+    // 步骤 1：排除非标题/容器标签、正文节点与超长或纯句柄文本。
     if (!['h1', 'h2', 'div', 'span'].includes(element.localName)) return false;
     if (element.matches(EXPLICIT_BODY_PROSE_SELECTOR)) return false;
     const text = readNativeText(element, 16);
     if (!text || text.length > 50 || PURE_HANDLE_TEXT_PATTERN.test(compactLower(text))) return false;
+    // 步骤 2：在两层内检查紧邻后续兄弟节点是否为纯 `@handle`。
     let current: Element | null = element;
     for (let depth = 0; current && depth < 2; depth += 1) {
         const sibling = current.nextElementSibling;
@@ -162,7 +172,9 @@ function classifyXSidebarElement(element: Element): 'sidebar' | null {
     return 'sidebar';
 }
 
+/** 计算单个元素在 X 页面中的受保护界面类别（author/mention/metadata/sidebar）。 */
 function computeXProtectedChromeElement(element: Element): XProtectedChromeKind | null {
+    // 步骤 1：跳过扩展自有译文节点，若位于链接内优先识别 @mention、作者显示名与状态元数据。
     if (element.closest(OWNED_SELECTOR)) return null;
     const anchor = element.closest('a[href]');
     if (anchor) {
@@ -191,14 +203,17 @@ function computeXProtectedChromeElement(element: Element): XProtectedChromeKind 
         return classifyXSidebarElement(element);
     }
 
+    // 步骤 2：无链接节点依次检查无链接主页显示名与右侧栏非简介挂件。
     if (!hasProseAncestor(element) && isUnlinkedProfileName(element)) return 'author';
     return classifyXSidebarElement(element);
 }
 
 /** 分类 X 页面上的作者名、@handle、状态元数据链接与右侧栏非简介挂件；普通正文或无配对链接返回 null。 */
 export function classifyXProtectedChromeElement(element: Element): XProtectedChromeKind | null {
+    // 步骤 1：无活动同步读取缓存时直接计算。
     const active = getActiveDomReadCache();
     if (!active) return computeXProtectedChromeElement(element);
+    // 步骤 2：在当前批次 WeakMap 缓存中命中或回填分类结果。
     let entries = chromeKindReadCache.get(active);
     if (!entries) {
         entries = new WeakMap();
@@ -213,6 +228,7 @@ export function classifyXProtectedChromeElement(element: Element): XProtectedChr
 
 /** 为 X 通用保护规则附加语义级作者/句柄/元数据/侧栏保护；正文内 @mention 仅保留原文而不拆碎句子。 */
 export function withXProtectedChrome(adapter: TranslationSiteAdapter): TranslationSiteAdapter {
+    // 步骤 1：克隆原适配器描述符并覆写 decide 以按类别执行整树裁剪或仅保原文。
     const wrapped = Object.create(Object.getPrototypeOf(adapter), Object.getOwnPropertyDescriptors(adapter)) as TranslationSiteAdapter;
     wrapped.decide = (element: Element, context: AdapterContext) => {
         if (adapter.matches(context.url)) {
@@ -226,6 +242,7 @@ export function withXProtectedChrome(adapter: TranslationSiteAdapter): Translati
         }
         return adapter.decide(element, context);
     };
+    // 步骤 2：覆写 shouldStayOriginal 确保全部受保护界面节点（含正文内 @mention）保留原文。
     wrapped.shouldStayOriginal = (element: Element, context: AdapterContext) => (
         (adapter.matches(context.url) && classifyXProtectedChromeElement(element) !== null)
         || adapter.shouldStayOriginal?.(element, context) === true

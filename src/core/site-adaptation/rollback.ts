@@ -101,6 +101,7 @@ export function resolveSiteRuleUpdatePlan(
     manifest: SiteRuleManifestPayload,
     snapshot: RuleRollbackStorageSnapshot,
 ): SiteRuleUpdatePlan {
+    // 步骤 1：拦截旧版本清单回放，并提取紧急熔断列表与当前版本撤销状态。
     if (manifest.revision <= snapshot.state.lastManifestRevision) {
         return {action: 'ignore', reason: 'stale-revision'};
     }
@@ -109,6 +110,7 @@ export function resolveSiteRuleUpdatePlan(
     const active = snapshot.active;
     const isActiveRevoked = active !== null && (manifest.revokedRevisions?.includes(active.revision) ?? false);
 
+    // 步骤 2：当前生效版本被撤销时严禁增量更新，优先本地回滚至匹配的历史稳定槽。
     if (isActiveRevoked) {
         if (snapshot.previousGood && snapshot.previousGood.sha256 === manifest.fullPack.sha256) {
             return {
@@ -129,6 +131,7 @@ export function resolveSiteRuleUpdatePlan(
         };
     }
 
+    // 步骤 3：无本地激活包、哈希已一致或低于最低差分基线时直接给出对应计划。
     if (!active) {
         return {
             action: 'fetch-full',
@@ -157,6 +160,7 @@ export function resolveSiteRuleUpdatePlan(
         };
     }
 
+    // 步骤 4：优先选用匹配当前修订号的差分补丁，否则回退全量下载。
     const diff = manifest.diffs.find((entry) => entry.fromRevision === active.revision);
     if (!diff) {
         return {
@@ -210,6 +214,7 @@ export function applyEmergencyDisabledRules(
         : {version: 1, rules};
 }
 
+/** 将来源规则包的共享模板键并入目标模板表。 */
 function mergeProfiles(
     target: Record<string, SiteRecipe>,
     source: Record<string, SiteRecipe> | undefined,
@@ -225,6 +230,7 @@ function mergeProfiles(
  * L5 内置基线 < L4 社区订阅源（禁止覆盖受保护内置规则） < L3 官方热更新（含紧急熔断） < L2 用户自定义规则 < L1 用户显式禁用列表。
  */
 export function mergeLayeredSiteRulePacks(layers: MultiLayerSiteRuleInput): SiteRulePack {
+    // 步骤 1：初始化合并容器并加载 L5 内置基线规则包。
     const protectedBuiltin = layers.protectedBuiltinRuleIds ?? new Set<string>();
     const emergencyDisabled = new Set(layers.emergencyDisabledRuleIds ?? []);
     const userDisabled = new Set(layers.disabledRuleIds ?? []);
@@ -238,7 +244,7 @@ export function mergeLayeredSiteRulePacks(layers: MultiLayerSiteRuleInput): Site
         rules.set(rule.id, rule);
     }
 
-    // L4: 社区只读订阅源（不可覆盖核心受保护规则）
+    // 步骤 2：依次叠加 L4 社区订阅（保护核心规则）与 L3 官方热更新并执行紧急熔断。
     for (const communityPack of layers.communityPacks ?? []) {
         mergeProfiles(profiles, communityPack.profiles);
         for (const rule of communityPack.rules) {
@@ -247,7 +253,6 @@ export function mergeLayeredSiteRulePacks(layers: MultiLayerSiteRuleInput): Site
         }
     }
 
-    // L3: 官方签名热更新源
     if (layers.officialPack) {
         mergeProfiles(profiles, layers.officialPack.profiles);
         for (const rule of layers.officialPack.rules) {
@@ -255,12 +260,11 @@ export function mergeLayeredSiteRulePacks(layers: MultiLayerSiteRuleInput): Site
         }
     }
 
-    // L3 紧急熔断：摘除官方声明的坏规则（用户 L2 自定义同名规则仍可在下一步显式覆盖）
     for (const id of emergencyDisabled) {
         rules.delete(id);
     }
 
-    // L2: 用户个人自定义规则
+    // 步骤 3：应用 L2 用户自定义覆盖并最后执行 L1 用户显式禁用列表。
     if (layers.customPack) {
         mergeProfiles(profiles, layers.customPack.profiles);
         for (const rule of layers.customPack.rules) {
@@ -268,7 +272,6 @@ export function mergeLayeredSiteRulePacks(layers: MultiLayerSiteRuleInput): Site
         }
     }
 
-    // L1: 用户绝对禁用主权
     for (const id of userDisabled) {
         rules.delete(id);
     }
@@ -285,6 +288,7 @@ export function advanceRuleSourceState(
     outcome: RuleSourceSyncOutcome,
     now: number,
 ): PersistedRuleSourceState {
+    // 步骤 1：更新成功或 304 未修改时重置失败计数并安排常规巡检间隔。
     if (outcome.kind === 'updated') {
         return {
             sourceId: previous.sourceId,
@@ -310,6 +314,7 @@ export function advanceRuleSourceState(
         };
     }
 
+    // 步骤 2：失败态递增连续失败次数，缺授权直接取最大冷却，其余执行有界指数退避。
     const consecutiveFailures = previous.consecutiveFailures + 1;
     const backoffMs = outcome.status === 'permission-required'
         ? RULE_SOURCE_BACKOFF_MAX_MS

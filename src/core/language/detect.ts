@@ -58,10 +58,13 @@ let hasCachedSkipMask = false;
  * 空代码或裸 zh 永不命中 isLanguageCodeMatch，不增加任何文字位。
  */
 function resolveSkipScriptMask(targetLanguage: string, excludedLanguages: readonly string[]): number {
+    // 步骤 1：命中上次目标与排除语言缓存时直接返回。
     const excludedKey = excludedLanguages.length === 0 ? '' : excludedLanguages.join('\0');
     if (hasCachedSkipMask && targetLanguage === cachedMaskTarget && excludedKey === cachedMaskExcludedKey) {
         return cachedSkipMask;
     }
+
+    // 步骤 2：合并目标语言与所有排除语言所需的文字位掩码。
     let mask = 0;
     const include = (raw: string): boolean => {
         const canonical = normalizeLanguageCode(raw);
@@ -81,6 +84,8 @@ function resolveSkipScriptMask(targetLanguage: string, excludedLanguages: readon
         }
         if (resolved >= 0) resolved = mask;
     }
+
+    // 步骤 3：缓存最新掩码结论并返回。
     cachedMaskTarget = targetLanguage;
     cachedMaskExcludedKey = excludedKey;
     cachedSkipMask = resolved;
@@ -99,8 +104,11 @@ function tryFastSkipDecision(
     targetLanguage: string,
     excludedLanguages: readonly string[],
 ): boolean | undefined {
+    // 步骤 1：解析目标/排除语言文字位掩码，未覆盖情况 fail-closed 回退完整识别。
     const skipMask = resolveSkipScriptMask(targetLanguage, excludedLanguages);
     if (skipMask < 0 || (skipMask & SCRIPT_BIT.OtherUnique) !== 0) return undefined;
+
+    // 步骤 2：单遍扫描 UTF-16 码元累计文字位掩码并在发现交集或未知字符时立即退出。
     let hasLetter = false;
     let sawScript = 0;
     for (let i = 0; i < origin.length; i += 1) {
@@ -151,13 +159,15 @@ function tryFastSkipDecision(
  * 需要猜测的场景使用。普通话书写体系不明确时返回 cmn，无法识别返回 und。该结果不能单独作为跳过依据。
  */
 export function detectlang(origin: string): string {
+    // 步骤 1：优先复用统一识别的可信结论或最佳猜测。
     const identification = identifyTextLanguage(origin);
     if (identification.status === 'identified') {
         return identification.languages.length === 1 ? identification.languages[0]! : 'cmn';
     }
     if (identification.bestGuess && identification.bestGuess !== 'zh') return identification.bestGuess;
     if (identification.status === 'empty') return 'und';
-    // 只有标识符、名称或无法统计的文字时没有可用猜测；混合正文或过短统计词段退回 franc 猜测。
+
+    // 步骤 2：无猜测的未知文本先过滤仅含标识符或不可统计的长词段。
     if (identification.status === 'unknown' && identification.bestGuess === undefined) {
         const words = segmentScriptWords(createLanguageDetectionCopy(origin).text);
         if (words.length === 0) return 'und';
@@ -172,6 +182,8 @@ export function detectlang(origin: string): string {
             return 'und';
         }
     }
+
+    // 步骤 3：回退调用 franc 生成最佳猜测并归一化语言代码。
     const detected = franc(origin, {minLength: 0});
     const normalized = normalizeDetectedLanguageCode(detected);
     if (normalized === 'zh') return 'cmn';
@@ -196,11 +208,16 @@ export function classifyTranslationSkipReason(
     targetLanguage: string,
     excludedLanguages: readonly string[] = [],
 ): TranslationSkipReason | null {
+    // 步骤 1：优先尝试单遍文字位掩码快路径。
     const fastDecision = tryFastSkipDecision(origin, targetLanguage, excludedLanguages);
     if (fastDecision !== undefined) return fastDecision ? 'empty' : null;
+
+    // 步骤 2：调用统一识别器，仅对 empty 或可信 identified 结果执行跳过判定。
     const identification = identifyTextLanguage(origin);
     if (identification.status === 'empty') return 'empty';
     if (identification.status !== 'identified') return null;
+
+    // 步骤 3：依次检查同目标语言与排除语言匹配。
     for (const detected of identification.languages) {
         if (isLanguageCodeMatch(detected, targetLanguage)) return 'same-target';
     }
@@ -236,6 +253,7 @@ export function shouldSkipTranslationForTarget(
  * 标题的全文预检，划词、输入框等局部翻译不使用，用户显式请求的局部翻译不受影响。
  */
 export function shouldSkipChineseTargetParagraph(origin: string, targetLanguage: string): boolean {
+    // 步骤 1：仅在中文目标下生效，统计汉字与拉丁字母并在出现其他外语字母时放行翻译。
     const targetScript = getChineseScript(targetLanguage);
     if (!targetScript) return false;
     let hanCount = 0;
@@ -251,11 +269,12 @@ export function shouldSkipChineseTargetParagraph(origin: string, targetLanguage:
         }
     }
     if (hanCount === 0) return false;
+
+    // 步骤 2：校验最小汉字门槛、排除夹带独立英文句子的段落并保留简繁转换机会。
     // 仅在不含拉丁字母且有完整句末标点的纯汉字评论/聊天短句中放宽到两个汉字；
     // 夹带外语词的短句（如 "Why study 中国?"）与无标点短词保持八字门槛 fail-open。
     const minimum = latinCount === 0 && (/[？?！!。]$/u).test(origin.trim()) ? 2 : 8;
     if (hanCount < minimum) return false;
-    // 夹有独立外语句子的段落仍需翻译：整段重译只会得到一份近乎重复的中文，却丢掉句子本身的译文。
     if (hasStandaloneLatinProse(origin)) return false;
     return !hasOppositeChineseScriptForms(origin, targetScript);
 }

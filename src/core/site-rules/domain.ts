@@ -39,13 +39,16 @@ export interface InformationHighlightSiteConfig {
 }
 
 
+/** 解析并规范化 http(s) URL 或裸域名字符串，非法协议或空值返回 null。 */
 function parseSiteUrl(input: string | URL): URL | null {
+    // 步骤 1：URL 对象仅允许 http/https 并克隆避免外部修改。
     if (input instanceof URL) {
         return input.protocol === 'http:' || input.protocol === 'https:'
             ? new URL(input.href)
             : null;
     }
 
+    // 步骤 2：字符串去除空白并拒绝非 http(s) 协议（放行 host:port）。
     if (typeof input !== 'string') return null;
     const value = input.trim();
     if (!value) return null;
@@ -59,6 +62,7 @@ function parseSiteUrl(input: string | URL): URL | null {
         candidate = `https://${value}`;
     }
 
+    // 步骤 3：调用 URL 构造器校验并解析最终地址。
     try {
         const url = new URL(candidate);
         return url;
@@ -67,18 +71,22 @@ function parseSiteUrl(input: string | URL): URL | null {
     }
 }
 
+/** 将 URL 主机名转为小写并去除末尾点号，包含通配符时视为非法。 */
 function normalizeHostname(url: URL): string | null {
     const hostname = url.hostname.toLowerCase().replace(/\.+$/u, '');
     return hostname && !hostname.includes('*') ? hostname : null;
 }
 
+/** 校验 DNS 主机名长度与各标签字符是否符合规范。 */
 function isValidDnsHostname(hostname: string): boolean {
     if (hostname.length > 253) return false;
     return hostname.split('.').every((label) =>
         label.length > 0 && label.length <= 63 && DNS_LABEL_PATTERN.test(label));
 }
 
+/** 基于 tldts 与有界 LRU 缓存解析规范主机名对应的可注册基础域名。 */
 function resolveBaseDomainFromHostname(hostname: string): string | null {
+    // 步骤 1：命中 LRU 缓存时刷新顺序并直接返回。
     const cached = baseDomainCache.get(hostname);
     if (cached !== undefined) {
         baseDomainCache.delete(hostname);
@@ -86,6 +94,7 @@ function resolveBaseDomainFromHostname(hostname: string): string | null {
         return cached;
     }
 
+    // 步骤 2：优先提取可注册域，否则对 IP 或单标签本地主机保留精确 hostname。
     let result: string | null = null;
     const registrableDomain = getDomain(hostname, DOMAIN_PARSE_OPTIONS);
     if (registrableDomain && isValidDnsHostname(hostname)) {
@@ -102,6 +111,7 @@ function resolveBaseDomainFromHostname(hostname: string): string | null {
         }
     }
 
+    // 步骤 3：淘汰最旧缓存项并写入新解析结果。
     if (baseDomainCache.size >= BASE_DOMAIN_CACHE_MAX) {
         baseDomainCache.delete(baseDomainCache.keys().next().value!);
     }
@@ -115,9 +125,12 @@ function resolveBaseDomainFromHostname(hostname: string): string | null {
  * localhost、单标签主机和 IP 没有可注册域名，保留精确 hostname。
  */
 export function getSiteBaseDomain(input: string | URL): string | null {
+    // 步骤 1：已规范化的小写裸域名直接命中缓存快路径。
     if (typeof input === 'string' && input.length > 0 && input.length <= 253 && PLAIN_LOWER_DNS_HOST_PATTERN.test(input)) {
         return resolveBaseDomainFromHostname(input);
     }
+
+    // 步骤 2：其余 URL 或混合大小写输入先经完整解析与主机名归一化。
     const url = parseSiteUrl(input);
     if (!url) return null;
 
@@ -129,8 +142,10 @@ export function getSiteBaseDomain(input: string | URL): string | null {
 
 /** 将存储或导入值转换为稳定、有序且去重的可注册域名列表。 */
 export function normalizeSiteDomains(value: unknown): string[] {
+    // 步骤 1：非数组载荷返回空列表。
     if (!Array.isArray(value)) return [];
 
+    // 步骤 2：逐项解析基础域并按首次出现顺序去重。
     const domains: string[] = [];
     const seen = new Set<string>();
     for (const item of value) {
@@ -171,6 +186,7 @@ function isSiteInDomainList(input: string | URL, domains: unknown): boolean {
     return findMatchingSiteDomain(input, domains) !== null;
 }
 
+/** 判断当前页面是否命中「始终自动翻译」域名名单。 */
 export function isAlwaysTranslateSite(
     input: string | URL,
     domains: unknown,
@@ -178,6 +194,7 @@ export function isAlwaysTranslateSite(
     return isSiteInDomainList(input, domains);
 }
 
+/** 判断当前页面是否命中「禁用扩展」域名名单。 */
 export function isExtensionDisabledOnSite(
     input: string | URL,
     domains: unknown,
@@ -228,12 +245,16 @@ export function resolveSiteInformationHighlightAutoEnabled(
     return config.informationHighlight?.enabled === true;
 }
 
+/** 判断当前页面是否应自动启动全文翻译（扩展关闭或站点禁用优先拦截）。 */
 export function shouldAutoTranslatePage(
     input: string | URL,
     config: AutoTranslatePageConfig,
 ): boolean {
+    // 步骤 1：优先拦截扩展总开关关闭或当前站点已禁用扩展的情况。
     if (config.on !== true) return false;
     if (isExtensionDisabledOnSite(input, config.disabledExtensionDomains)) return false;
+
+    // 步骤 2：全局自动翻译直接生效，否则回退检查「始终翻译」站点名单。
     // 保留旧的全局自动翻译语义：只要内容脚本能在该页面运行，全局开关
     // 就应生效。HTTP(S) 与可注册域名限制只属于新增的网站名单。
     if (config.autoTranslate === true) return true;
@@ -246,6 +267,7 @@ function createSiteDomainIndex() {
     let domains = new Set<string>();
     return {
         update(value: unknown): void {
+            // 步骤 1：逐元素对比快照，未发生变化时复用现有索引集合。
             const next = Array.isArray(value) ? value : [];
             if (next.length === entries.length) {
                 let unchanged = true;
@@ -254,6 +276,7 @@ function createSiteDomainIndex() {
                 }
                 if (unchanged) return;
             }
+            // 步骤 2：拷贝新快照并重建规范化域名集合。
             entries = next.slice();
             domains = new Set(normalizeSiteDomains(next));
         },
@@ -264,6 +287,7 @@ function createSiteDomainIndex() {
 
 /** 页面持有并在配置通知时 update；路由只查索引，缓存大小不会随访问地址增长。 */
 export function createSiteRuleMatcher(initialConfig: AutoTranslatePageConfig & InformationHighlightSiteConfig) {
+    // 步骤 1：为四类站点名单建立独立内容快照索引并初始化单值地址缓存。
     const always = createSiteDomainIndex(), disabled = createSiteDomainIndex();
     const highlightEnabled = createSiteDomainIndex(), highlightDisabled = createSiteDomainIndex();
     let enabled = false, automatic = false, highlightGlobal = false;
@@ -273,6 +297,8 @@ export function createSiteRuleMatcher(initialConfig: AutoTranslatePageConfig & I
         if (key !== lastInput) {lastInput = key; lastDomain = getSiteBaseDomain(input);}
         return lastDomain;
     };
+
+    // 步骤 2：定义配置增量刷新与判定辅助函数，并载入初始配置。
     const update = (config: AutoTranslatePageConfig & InformationHighlightSiteConfig): void => {
         enabled = config.on === true;
         automatic = config.autoTranslate === true;
@@ -284,6 +310,8 @@ export function createSiteRuleMatcher(initialConfig: AutoTranslatePageConfig & I
     };
     const isExtensionDisabled = (input: string | URL): boolean => !disabled.isEmpty() && disabled.has(domain(input));
     update(initialConfig);
+
+    // 步骤 3：暴露站点禁用、自动翻译与智能高亮自动启用判定接口。
     return {
         update,
         isExtensionDisabled,

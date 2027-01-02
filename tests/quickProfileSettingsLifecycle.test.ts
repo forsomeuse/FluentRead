@@ -74,7 +74,7 @@ describe('快捷方案保留已开启的两点选取组合',()=>{
   it('真实录制模板随点选启停显示冲突并阻止确认，解除后可保存',async()=>{
     recorderPort.actual=true;const cfg=runtime.reactive(new Config());Object.assign(cfg,{on:false,selectionTranslatorMode:'bilingual',disableSelectionTranslator:false,selectionClickSelectHotkey:'Alt+D'});
     await mountQuick(cfg,[]);(document.querySelector('.add-button') as HTMLElement).click();
-    for(let i=0;i<60&&!document.querySelector('.custom-hotkey-dialog');i++){await settle();await new Promise(resolve=>setTimeout(resolve,5))}
+    for(const end=Date.now()+5_000;!document.querySelector('.custom-hotkey-dialog')&&Date.now()<end;){await settle();await new Promise(resolve=>setTimeout(resolve,5))}
     expect(document.querySelector('.custom-hotkey-dialog')).not.toBeNull();
     (document.querySelector('.preset-button[aria-label="Alt+D"]') as HTMLElement).click();await settle();expect(document.querySelector('.hotkey-status[role="alert"]')).toBeNull();
     cfg.selectionClickSelectEnabled=true;await settle();expect(document.querySelector('.hotkey-status[role="alert"]')?.textContent).toContain('quickTranslation.legacyConflictEdit');
@@ -194,7 +194,7 @@ describe('录制会话、容量与完整冲突',()=>{
   it('实际录制子组件随方案和旧入口配置即时复验冲突，合法后才能保存',async()=>{
     recorderPort.actual=true;await mountQuick(undefined,[p(),p({id:'other',action:'section',hotkey:'F9'})]);await expand();
     (control('hotkey') as HTMLElement).click();
-    for(let i=0;i<60&&!document.querySelector('.custom-hotkey-dialog');i++){await settle();await new Promise(resolve=>setTimeout(resolve,5))}
+    for(const end=Date.now()+5_000;!document.querySelector('.custom-hotkey-dialog')&&Date.now()<end;){await settle();await new Promise(resolve=>setTimeout(resolve,5))}
     expect(document.querySelector('.custom-hotkey-dialog')).not.toBeNull();
     (document.querySelector('.preset-button[aria-label="F9"]') as HTMLElement).click();await settle();
     expect(document.querySelector('.hotkey-status[role="alert"]')?.textContent).toContain('quickTranslation.duplicate');

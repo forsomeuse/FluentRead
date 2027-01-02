@@ -23,6 +23,7 @@ export class CustomProviderBridgeError extends Error {
     readonly code: CustomProviderBridgeErrorCode;
     readonly sandboxCode?: SandboxErrorCode;
 
+    /** 初始化自定义 Provider 桥接错误，可选携带底层沙箱错误码。 */
     constructor(code: CustomProviderBridgeErrorCode, message: string, sandboxCode?: SandboxErrorCode) {
         super(message);
         this.name = 'CustomProviderBridgeError';
@@ -94,6 +95,7 @@ const FORBIDDEN_HEADER_NAMES = new Set([
     'forwarded',
 ]);
 
+/** 判断请求头名称是否属于浏览器或安全代理禁传的受限头。 */
 function isForbiddenHeaderName(name: string): boolean {
     const lower = name.toLowerCase();
     return FORBIDDEN_HEADER_NAMES.has(lower) || lower.startsWith('sec-') || lower.startsWith('proxy-');
@@ -101,6 +103,7 @@ function isForbiddenHeaderName(name: string): boolean {
 
 /** 校验自定义 Provider 目标地址：强制公网 HTTPS、禁止认证信息与哈希、阻断内网/回环 SSRF。 */
 export function validateCustomProviderUrl(rawUrl: unknown): string {
+    // 步骤 1：校验类型、长度与 URL 语法合法性。
     if (typeof rawUrl !== 'string') {
         throw new CustomProviderBridgeError('INVALID_REQUEST_URL', 'Custom provider request URL must be a string');
     }
@@ -114,6 +117,7 @@ export function validateCustomProviderUrl(rawUrl: unknown): string {
     } catch {
         throw new CustomProviderBridgeError('INVALID_REQUEST_URL', 'Custom provider request URL is invalid');
     }
+    // 步骤 2：强制 HTTPS、无凭据无哈希，并复用镜像策略校验原始与解析后主机名均为公网地址。
     if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.hash) {
         throw new CustomProviderBridgeError('INVALID_REQUEST_URL', 'Custom provider URL must be HTTPS without credentials or hash');
     }
@@ -127,6 +131,7 @@ export function validateCustomProviderUrl(rawUrl: unknown): string {
 
 /** 过滤自定义 Provider 脚本输出的 HTTP 请求头，剔除受限安全头并拒绝非法头名或 CRLF 注入。 */
 export function sanitizeCustomProviderHeaders(rawHeaders: unknown): Record<string, string> {
+    // 步骤 1：允许未传请求头，并校验对象形状与头数量上限。
     if (rawHeaders === undefined) return {};
     if (!isPlainRecord(rawHeaders)) {
         throw new CustomProviderBridgeError('INVALID_HEADERS', 'Custom provider headers must be a plain object');
@@ -135,6 +140,7 @@ export function sanitizeCustomProviderHeaders(rawHeaders: unknown): Record<strin
     if (entries.length > MAX_HEADER_COUNT) {
         throw new CustomProviderBridgeError('INVALID_HEADERS', 'Custom provider headers exceed maximum count');
     }
+    // 步骤 2：逐项校验头名语法、剔除受限头并拦截 CRLF 注入与超长值。
     const sanitized: Record<string, string> = {};
     for (const [rawName, rawValue] of entries) {
         const name = rawName.trim();
@@ -150,6 +156,7 @@ export function sanitizeCustomProviderHeaders(rawHeaders: unknown): Record<strin
     return sanitized;
 }
 
+/** 将沙箱抛出的底层异常统一映射为带阶段上下文的桥接错误。 */
 function mapSandboxError(error: unknown, stage: string): never {
     if (error instanceof SandboxError) {
         throw new CustomProviderBridgeError('SANDBOX_ERROR', `Custom provider ${stage} failed: ${error.message}`, error.code);
@@ -163,6 +170,7 @@ export async function buildCustomProviderRequest(
     input: CustomProviderTranslationInput,
     limits?: Partial<QuickJsSandboxLimits>,
 ): Promise<CustomProviderHttpRequest> {
+    // 步骤 1：在 QuickJS 沙箱中执行请求构造脚本并确保返回普通对象。
     let rawSpec: unknown;
     try {
         rawSpec = await runProviderTransformScript(script, input, limits);
@@ -174,6 +182,7 @@ export async function buildCustomProviderRequest(
         throw new CustomProviderBridgeError('INVALID_REQUEST_SPEC', 'buildRequest script must return an object');
     }
 
+    // 步骤 2：严格校验 URL、HTTP 方法、请求头白名单以及可选请求体格式。
     const url = validateCustomProviderUrl(rawSpec.url);
     const rawMethod = rawSpec.method === undefined ? 'POST' : rawSpec.method;
     if (typeof rawMethod !== 'string') {
@@ -209,6 +218,7 @@ export async function parseCustomProviderResponse(
     expectedCount: number,
     limits?: Partial<QuickJsSandboxLimits>,
 ): Promise<string[]> {
+    // 步骤 1：把受控 HTTP 响应快照传入沙箱执行解析脚本。
     let rawOutput: unknown;
     try {
         rawOutput = await runProviderTransformScript(
@@ -226,6 +236,7 @@ export async function parseCustomProviderResponse(
         mapSandboxError(error, 'parseResponse');
     }
 
+    // 步骤 2：校验返回值严格匹配预期条数的字符串（单句）或定长字符串数组。
     if (expectedCount === 1 && typeof rawOutput === 'string') {
         return [rawOutput];
     }
@@ -240,6 +251,7 @@ export async function parseCustomProviderResponse(
     );
 }
 
+/** 尝试解析响应文本为 JSON 对象，非 JSON 响应体静默回退为 undefined。 */
 function tryParseJson(body: string): unknown {
     try {
         return JSON.parse(body);
@@ -254,8 +266,10 @@ export async function executeCustomProviderTranslation(
     input: CustomProviderTranslationInput,
     transport: CustomProviderTransport,
 ): Promise<string[]> {
+    // 步骤 1：空批次短路返回，否则在沙箱中构造经安全校验的 HTTP 请求。
     if (input.texts.length === 0) return [];
     const request = await buildCustomProviderRequest(config.buildRequestScript, input, config.limits);
+    // 步骤 2：调用注入传输端口并尽力预解析 JSON 响应体后交由沙箱提取译文。
     let response: CustomProviderHttpResponse;
     try {
         response = await transport(request);

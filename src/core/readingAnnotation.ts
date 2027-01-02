@@ -20,11 +20,14 @@ const scripts: Record<ReadingAnnotationLanguage, RegExp> = {
   ar: /\p{Script=Arabic}/u, hi: /\p{Script=Devanagari}/u, th: /\p{Script=Thai}/u,
 };
 const aliases: Record<string, ReadingAnnotationLanguage> = {ja:'ja',jpn:'ja',ko:'ko',kor:'ko',zh:'zh',cmn:'zh',zho:'zh',ru:'ru',rus:'ru',el:'el',ell:'el',gre:'el',ar:'ar',ara:'ar',hi:'hi',hin:'hi',th:'th',tha:'th'};
+/** 根据原文文本与声明语言标签判定可用的读音标注语言；歧义文字与排除方言返回 null。 */
 export function getReadingAnnotationLanguage(text: string, sourceLanguage: string): ReadingAnnotationLanguage | null {
+  // 步骤 1：拒绝空白或超长字幕，规范化语言标签并排除粤语/闽南语/拉丁转写轨。
   if (!text.trim() || text.length > 3_000) return null;
   const tag = sourceLanguage.trim().toLowerCase().replace(/_/g, '-');
   // 同是汉字也不能把粤语/闽南语标成普通话，明确 Latin 轨道同样不需要反向转写。
   if (/(?:^|-)(?:yue|nan|hak|wuu|latn)(?:-|$)/u.test(tag)) return null;
+  // 步骤 2：优先按显式语言别名匹配文字脚本；未知语言仅对具备唯一文字特征的语种推断。
   const primary = tag.split('-')[0];
   const language = Object.hasOwn(aliases, primary) ? aliases[primary] : undefined;
   if (language) return scripts[language].test(text) ? language : null;

@@ -1,11 +1,10 @@
 /**
  * @file src/core/site-adaptation/compiler.ts
  * 文件职责：将网站适配 JSON 编译为既有候选引擎使用的适配器，并组合内置与用户规则。
- * 主要内容：编译精确元素禁译覆盖及其动态属性依赖，展开单层模板、预编译域名与路径索引、按规则惰性延迟编译声明式选择器，支持按当前 URL 仅编译匹配规则（composeSiteAdaptersForUrl）并缓存冻结规则包的编译结果，执行自定义整条覆盖，并通过 ruleOverride.ts 在覆盖规则带 `+`/`-` 选择器前缀时改为在继承规则上差分打补丁；内置 Mastodon 发现应用外壳正文，man7 授予手册准备能力，BBC 保护纯署名图注，Facebook 核验帖子控件，X 保护 GIF 播放器标签；整条替换的用户覆盖与停用会撤销内置能力，差分补丁覆盖则保留内置专站能力。
+ * 主要内容：编排 `selectorAnalysis.ts`（属性依赖与 `:has(...)` 锚点）与 `urlRuleMatch.ts`（主机名/路径索引与预览匹配），按规则惰性编译声明式选择器，支持按 URL 精准组合并缓存冻结规则包；内置 Mastodon、man7、BBC、Facebook 与 X 专站装饰能力，整条替换撤销内置能力而差分补丁保留专站能力。
  * 模块边界：仅匹配 URL 与声明内容边界，不注入脚本或样式，不监听页面生命周期。
  */
 
-import {builtinSiteRulePack} from './catalog';
 import {
     buildHostnameSuffixTrie,
     HostnameSuffixIndex,
@@ -20,6 +19,26 @@ import {
     resolveSiteRuleOverride,
     type SiteRuleOverrideBase,
 } from './ruleOverride';
+import {
+    getSiteAdapterAttributeFilter,
+    getSiteAdapterHasScopeAnchors,
+    getSiteRuleHasScopeAnchors,
+    getSiteRuleObservedAttributes,
+    registerAdapterHasScopeAnchors,
+    resolveSiteAdapterHasScopeRoots,
+    resolveSiteAttributeMutationRoots,
+} from './selectorAnalysis';
+import {
+    compileMatchHost,
+    compilePathPatterns,
+    getSiteRuleHostIndex,
+    isCacheableRulePack,
+    matchesCompiledHostList,
+    matchesRulePaths,
+    matchIndexedRulesForUrl,
+    matchSiteRulesForUrl,
+    normalizeMatchHost,
+} from './urlRuleMatch';
 import {withBbcCreditCaptionProtection} from './bbcCreditCaption';
 import {withXGifLabelProtection} from './xGifLabel';
 import {withXProtectedChrome} from './xProtectedChrome';
@@ -27,418 +46,29 @@ import {withFacebookPublicPostDialogLabelProtection} from './facebookPublicPostD
 import {withFacebookPublicPostReplySummaryProtection} from './facebookPublicPostReplySummary';
 import {withFacebookPublicPostControlsProtection} from './facebookPublicPostControls';
 import {createDeclarativeAdapter} from '@/src/core/translation/adapters/declarative';
-import {getComposedParent, hasContentEditableMarker, isHiddenTranslationElement} from '@/src/core/translation/dom';
+import {hasContentEditableMarker, isHiddenTranslationElement} from '@/src/core/translation/dom';
 import type {AdapterContext, TranslationSiteAdapter} from '@/src/core/translation/types';
 import type {SiteAdaptationSettings, SiteRecipe, SiteRule, SiteRulePack} from './types';
 
-export {resolveSiteRule, resolveSiteRuleOverride};
-
-/** 只提取 CSS 的属性依赖；无法准确读取的语法使用全属性观察，不猜测其含义。 */
-export function getSiteRuleObservedAttributes(recipe: SiteRecipe, attributeDependenciesOnly = false): string[] | null {
-    const attributes = new Set(['id', 'class']);
-    if (recipe.literalLabels?.length) attributes.add('data-fr-translation-owned');
-    const selectors = [
-        ...(recipe.content ?? []).flatMap((content) => content.css),
-        ...(recipe.protect ?? []), ...(recipe.exclude ?? []), ...(recipe.watchIgnore ?? []),
-        ...(recipe.forceTranslate ?? []), ...(recipe.omit ?? []), ...(recipe.literalLabels ?? []), ...(recipe.literalTokens ?? []),
-    ];
-    const structuralPseudos = new Set(['is', 'where', 'not', 'nth-child', 'nth-last-child',
-        'nth-of-type', 'nth-last-of-type', 'first-child', 'last-child', 'only-child',
-        'first-of-type', 'last-of-type', 'only-of-type', 'empty', 'root', 'scope']);
-    if (attributeDependenciesOnly) structuralPseudos.add('has');
-    // 仅对纯属性驱动且无反向祖先依赖的状态伪类收敛属性依赖；:checked（受实时 DOM 属性驱动）与 :has(...)（反向关系选择器）必须保守退化为全属性观察防漏扫。
-    const statePseudoAttributes: Readonly<Record<string, readonly string[]>> = {
-        lang: ['lang'],
-        dir: ['dir'],
-        disabled: ['disabled'],
-        enabled: ['disabled'],
-        open: ['open'],
-        required: ['required'],
-        optional: ['required'],
-        'read-only': ['readonly', 'contenteditable'],
-        'read-write': ['readonly', 'contenteditable'],
-        'placeholder-shown': ['placeholder', 'value'],
-        'any-link': ['href'],
-        link: ['href'],
-    };
-    for (const selector of selectors) {
-        // CSS 转义、注释与反向关系选择器可隐藏属性名或扩大依赖范围。
-        if (selector.includes('\\') || selector.includes('/*')) return null;
-        for (let index = 0; index < selector.length; index += 1) {
-            if (selector[index] === '[') {
-                const attribute = /^\[\s*([a-zA-Z_][a-zA-Z0-9_-]*)(?:\s*[~|^$*]?=\s*(?:"[^"]*"|'[^']*'|[^\s\]"']+)\s*(?:[isIS]\s*)?)?\s*\]/u.exec(selector.slice(index));
-                if (!attribute) return null;
-                attributes.add(attribute[1]!.toLowerCase());
-                index += attribute[0].length - 1;
-            } else if (selector[index] === ']') {
-                return null;
-            } else if (selector[index] === ':') {
-                const pseudo = /^:([a-z-]+)/iu.exec(selector.slice(index));
-                if (!pseudo) return null;
-                const name = pseudo[1]!.toLowerCase();
-                if (name === 'has' && !attributeDependenciesOnly) return null;
-                const mapped = statePseudoAttributes[name];
-                if (mapped) {
-                    mapped.forEach((attribute) => attributes.add(attribute));
-                } else if (!structuralPseudos.has(name)) {
-                    return null;
-                }
-                index += pseudo[0].length - 1;
-            }
-        }
-    }
-    return [...attributes];
-}
-
-/** 合并旧的通用观察范围；任一匹配规则不能穷举属性时保守地取消过滤。 */
-export function getSiteAdapterAttributeFilter(
-    adapters: readonly TranslationSiteAdapter[],
-    defaults: readonly string[] = [],
-    attributeDependenciesOnly = false,
-): string[] | null {
-    const attributes = new Set(defaults);
-    for (const adapter of adapters) {
-        const observed = attributeDependenciesOnly && adapter.attributeDependencies !== undefined
-            ? adapter.attributeDependencies : adapter.observedAttributes;
-        if (observed === null) return null;
-        observed?.forEach((attribute) => attributes.add(attribute));
-    }
-    return [...attributes];
-}
-
-function splitTopLevelSelectors(selector: string): string[] {
-    const parts: string[] = [];
-    let start = 0;
-    let parenDepth = 0;
-    let bracketDepth = 0;
-    let quote: string | null = null;
-    for (let i = 0; i < selector.length; i += 1) {
-        const ch = selector[i]!;
-        if (quote) {
-            if (ch === quote) quote = null;
-            continue;
-        }
-        if (ch === '"' || ch === "'") {
-            quote = ch;
-        } else if (ch === '(') {
-            parenDepth += 1;
-        } else if (ch === ')') {
-            parenDepth = Math.max(0, parenDepth - 1);
-        } else if (ch === '[') {
-            bracketDepth += 1;
-        } else if (ch === ']') {
-            bracketDepth = Math.max(0, bracketDepth - 1);
-        } else if (ch === ',' && parenDepth === 0 && bracketDepth === 0) {
-            parts.push(selector.slice(start, i));
-            start = i + 1;
-        }
-    }
-    parts.push(selector.slice(start));
-    return parts;
-}
-
-function findMatchingCloseParen(text: string, openIndex: number): number {
-    let depth = 0;
-    let quote: string | null = null;
-    for (let i = openIndex; i < text.length; i += 1) {
-        const ch = text[i]!;
-        if (quote) {
-            if (ch === quote) quote = null;
-            continue;
-        }
-        if (ch === '"' || ch === "'") quote = ch;
-        else if (ch === '(') depth += 1;
-        else if (ch === ')') {
-            depth -= 1;
-            if (depth === 0) return i;
-        }
-    }
-    return -1;
-}
-
-/** 提取 compound 开头不含伪类的基础锚点（标签、ID、类名与属性），无法安全限定范围时返回空串。 */
-function extractCompoundBaseAnchor(compound: string): string {
-    let end = compound.length;
-    let bracketDepth = 0;
-    let quote: string | null = null;
-    for (let i = 0; i < compound.length; i += 1) {
-        const ch = compound[i]!;
-        if (quote) {
-            if (ch === quote) quote = null;
-            continue;
-        }
-        if (ch === '"' || ch === "'") quote = ch;
-        else if (ch === '[') bracketDepth += 1;
-        else if (ch === ']') bracketDepth = Math.max(0, bracketDepth - 1);
-        else if (ch === ':' && bracketDepth === 0) {
-            end = i;
-            break;
-        }
-    }
-    const base = compound.slice(0, end).trim();
-    return base && base !== '*' ? base : '';
-}
-
-/** 扫描单个 complex selector 内顶层复合片段中的 :has(...) 锚点；兄弟关系或裸 :has 均 fail-closed 返回 false。 */
-function collectComplexSelectorHasAnchors(complex: string, anchors: Set<string>): boolean {
-    const trimmed = complex.trim();
-    if (!trimmed) return true;
-    // 按顶层组合器切分复合段，并记录每个复合段紧随其后的组合器。
-    const compounds: Array<{text: string; nextCombinator: string}> = [];
-    let start = 0;
-    let parenDepth = 0;
-    let bracketDepth = 0;
-    let quote: string | null = null;
-    for (let i = 0; i < trimmed.length; i += 1) {
-        const ch = trimmed[i]!;
-        if (quote) {
-            if (ch === quote) quote = null;
-            continue;
-        }
-        if (ch === '"' || ch === "'") quote = ch;
-        else if (ch === '(') parenDepth += 1;
-        else if (ch === ')') parenDepth = Math.max(0, parenDepth - 1);
-        else if (ch === '[') bracketDepth += 1;
-        else if (ch === ']') bracketDepth = Math.max(0, bracketDepth - 1);
-        else if (parenDepth === 0 && bracketDepth === 0 && (ch === ' ' || ch === '\t' || ch === '\n' || ch === '>' || ch === '+' || ch === '~')) {
-            const text = trimmed.slice(start, i).trim();
-            let combinator = ch;
-            let cursor = i + 1;
-            while (cursor < trimmed.length) {
-                const next = trimmed[cursor]!;
-                if (next === ' ' || next === '\t' || next === '\n') {
-                    cursor += 1;
-                } else if (next === '>' || next === '+' || next === '~') {
-                    combinator = next;
-                    cursor += 1;
-                } else {
-                    break;
-                }
-            }
-            compounds.push({text, nextCombinator: combinator});
-            start = cursor;
-            i = cursor - 1;
-        }
-    }
-    compounds.push({text: trimmed.slice(start).trim(), nextCombinator: ''});
-
-    for (let idx = 0; idx < compounds.length; idx += 1) {
-        const {text, nextCombinator} = compounds[idx]!;
-        let hasPos = text.toLowerCase().indexOf(':has(');
-        if (hasPos < 0) continue;
-        // :has(...) 后紧跟兄弟组合器（+ / ~）会向后影响兄弟节点，保守回退整文档。
-        if (nextCombinator === '+' || nextCombinator === '~') return false;
-        const base = extractCompoundBaseAnchor(text);
-        if (!base) return false;
-        while (hasPos >= 0) {
-            const openParen = hasPos + 4;
-            const closeParen = findMatchingCloseParen(text, openParen);
-            if (closeParen < 0) return false;
-            const inner = text.slice(openParen + 1, closeParen).trim();
-            // 相对兄弟 :has(+ ...) / :has(~ ...) 会反向影响前驱兄弟，保守回退整文档。
-            for (const branch of splitTopLevelSelectors(inner)) {
-                const trimmedBranch = branch.trim();
-                if (trimmedBranch.startsWith('+') || trimmedBranch.startsWith('~')) return false;
-            }
-            hasPos = text.toLowerCase().indexOf(':has(', closeParen + 1);
-        }
-        anchors.add(base);
-    }
-    return true;
-}
-
-/**
- * 保守提取规则中所有 :has(...) 的祖先范围锚点；
- * 若规则属性依赖不可穷举（如 :checked、转义、注释、动态伪类），或任一 :has(...) 涉及兄弟组合器/裸 :has，返回 null（回退整文档）。
- */
-export function getSiteRuleHasScopeAnchors(recipe: SiteRecipe): string[] | null {
-    if (getSiteRuleObservedAttributes(recipe, true) === null) return null;
-    const selectors = [
-        ...(recipe.content ?? []).flatMap((content) => content.css),
-        ...(recipe.protect ?? []), ...(recipe.exclude ?? []), ...(recipe.watchIgnore ?? []),
-        ...(recipe.forceTranslate ?? []), ...(recipe.omit ?? []), ...(recipe.literalLabels ?? []), ...(recipe.literalTokens ?? []),
-    ];
-    const anchors = new Set<string>();
-    for (const selector of selectors) {
-        if (!selector.toLowerCase().includes(':has(')) continue;
-        for (const complex of splitTopLevelSelectors(selector)) {
-            if (!collectComplexSelectorHasAnchors(complex, anchors)) return null;
-        }
-    }
-    return [...anchors];
-}
-
-const adapterHasScopeAnchorsResolver = new WeakMap<TranslationSiteAdapter, () => readonly string[] | null>();
-
-/**
- * 合并适配器的 :has(...) 范围锚点：
- * - 不存在广域规则（observedAttributes 均非 null）时返回空数组；
- * - 任一广域适配器属性依赖不可穷举（attributeDependencies === null）或无法提取安全锚点时 fail-closed 返回 null。
- */
-export function getSiteAdapterHasScopeAnchors(adapters: readonly TranslationSiteAdapter[]): string[] | null {
-    const anchors = new Set<string>();
-    for (const adapter of adapters) {
-        if (adapter.observedAttributes !== null) continue;
-        if (adapter.attributeDependencies === null) return null;
-        const resolver = adapterHasScopeAnchorsResolver.get(adapter);
-        if (!resolver) return null;
-        const resolved = resolver();
-        if (resolved === null) return null;
-        for (const anchor of resolved) anchors.add(anchor);
-    }
-    return [...anchors];
-}
-
-/** 仅 * 具有特殊含义；预拆分静态片段，避免每次匹配重复切分路径或构造正则。 */
-function compilePathPatterns(patterns: readonly string[] | undefined): readonly (readonly string[])[] {
-    return patterns?.length ? patterns.map((pattern) => pattern.split('*')) : [];
-}
-
-function matchesCompiledPath(pathname: string, parts: readonly string[]): boolean {
-    if (!pathname.startsWith(parts[0]!)) return false;
-    if (parts.length === 1) return pathname === parts[0]!;
-    let offset = parts[0]!.length;
-    for (let index = 1; index < parts.length - 1; index += 1) {
-        const position = pathname.indexOf(parts[index]!, offset);
-        if (position < 0) return false;
-        offset = position + parts[index]!.length;
-    }
-    const suffix = parts[parts.length - 1]!;
-    return pathname.length - suffix.length >= offset && pathname.endsWith(suffix);
-}
-
-function matchesRulePaths(
-    pathname: string,
-    includePaths: readonly (readonly string[])[],
-    excludePaths: readonly (readonly string[])[],
-): boolean {
-    return (!includePaths.length || includePaths.some((parts) => matchesCompiledPath(pathname, parts)))
-        && !excludePaths.some((parts) => matchesCompiledPath(pathname, parts));
-}
-
-interface HostPreviewRuleEntry {
-    index: number;
-    rule: SiteRule;
-    includePaths: readonly (readonly string[])[];
-    excludePaths: readonly (readonly string[])[];
-}
-
-interface SiteRuleHostIndex {
-    exact: Map<string, HostPreviewRuleEntry[]>;
-    wildcard: Map<string, HostPreviewRuleEntry[]>;
-    orderById: Map<string, number>;
-}
-
-const frozenHostIndexCache = new WeakMap<SiteRulePack, SiteRuleHostIndex>();
-const deeplyFrozenPacks = new WeakSet<SiteRulePack>();
-
-function normalizeMatchHost(host: string): string {
-    return host.toLowerCase().replace(/\.$/u, '');
-}
-
-function buildSiteRuleHostIndex(pack: SiteRulePack): SiteRuleHostIndex {
-    const exact = new Map<string, HostPreviewRuleEntry[]>();
-    const wildcard = new Map<string, HostPreviewRuleEntry[]>();
-    const orderById = new Map<string, number>();
-    const add = (bucket: Map<string, HostPreviewRuleEntry[]>, key: string, entry: HostPreviewRuleEntry) => {
-        const list = bucket.get(key);
-        if (list) list.push(entry);
-        else bucket.set(key, [entry]);
-    };
-    pack.rules.forEach((rule, index) => {
-        orderById.set(rule.id, index);
-        const entry: HostPreviewRuleEntry = {
-            index,
-            rule,
-            includePaths: compilePathPatterns(rule.match.paths),
-            excludePaths: compilePathPatterns(rule.match.excludePaths),
-        };
-        for (const rawHost of rule.match.hosts) {
-            const normalized = normalizeMatchHost(rawHost);
-            if (normalized.startsWith('*.')) add(wildcard, normalized.slice(2), entry);
-            else if (normalized) add(exact, normalized, entry);
-        }
-    });
-    return {exact, wildcard, orderById};
-}
-
-function isDeeplyFrozen(value: unknown): boolean {
-    if (typeof value !== 'object' || value === null) return true;
-    if (!Object.isFrozen(value)) return false;
-    return Object.values(value).every(isDeeplyFrozen);
-}
-
-function isCacheableRulePack(pack: SiteRulePack): boolean {
-    if (pack === builtinSiteRulePack || deeplyFrozenPacks.has(pack)) return true;
-    if (!isDeeplyFrozen(pack)) return false;
-    deeplyFrozenPacks.add(pack);
-    return true;
-}
-
-function getSiteRuleHostIndex(pack: SiteRulePack): SiteRuleHostIndex {
-    if (!isCacheableRulePack(pack)) return buildSiteRuleHostIndex(pack);
-    let cached = frozenHostIndexCache.get(pack);
-    if (!cached) {
-        cached = buildSiteRuleHostIndex(pack);
-        frozenHostIndexCache.set(pack, cached);
-    }
-    return cached;
-}
-
-function matchIndexedRulesForUrl(index: SiteRuleHostIndex, url: URL): HostPreviewRuleEntry[] {
-    if (url.protocol !== 'https:' && url.protocol !== 'http:') return [];
-    const hostname = normalizeMatchHost(url.hostname);
-    if (!hostname) return [];
-    const matched = new Map<number, HostPreviewRuleEntry>();
-    const collect = (entries: readonly HostPreviewRuleEntry[] | undefined) => {
-        if (!entries) return;
-        for (const entry of entries) matched.set(entry.index, entry);
-    };
-    collect(index.exact.get(hostname));
-    collect(index.wildcard.get(hostname));
-    let dot = hostname.indexOf('.');
-    while (dot >= 0) {
-        collect(index.wildcard.get(hostname.slice(dot + 1)));
-        dot = hostname.indexOf('.', dot + 1);
-    }
-    return [...matched.values()]
-        .sort((left, right) => left.index - right.index)
-        .filter((entry) => matchesRulePaths(url.pathname, entry.includePaths, entry.excludePaths));
-}
-
-/** 按主机名哈希索引与预编译路径片段快速查找命中 URL 的规则，避免为预览全量编译 200+ 适配器。 */
-export function matchSiteRulesForUrl(pack: SiteRulePack, url: URL): SiteRule[] {
-    return matchIndexedRulesForUrl(getSiteRuleHostIndex(pack), url).map((entry) => entry.rule);
-}
-
-interface CompiledMatchHost {
-    readonly hostname: string;
-    readonly includeSubdomains: boolean;
-    readonly suffix: string;
-}
-
-function compileMatchHost(raw: string): CompiledMatchHost {
-    const includeSubdomains = raw.startsWith('*.');
-    const hostname = normalizeMatchHost(includeSubdomains ? raw.slice(2) : raw);
-    return {hostname, includeSubdomains, suffix: `.${hostname}`};
-}
-
-function matchesCompiledHostList(hostname: string, hosts: readonly CompiledMatchHost[]): boolean {
-    for (const host of hosts) {
-        if (hostname === host.hostname || (host.includeSubdomains && hostname.endsWith(host.suffix))) {
-            return true;
-        }
-    }
-    return false;
-}
+export {
+    getSiteAdapterAttributeFilter,
+    getSiteAdapterHasScopeAnchors,
+    getSiteRuleHasScopeAnchors,
+    getSiteRuleObservedAttributes,
+    matchSiteRulesForUrl,
+    resolveSiteAdapterHasScopeRoots,
+    resolveSiteAttributeMutationRoots,
+    resolveSiteRule,
+    resolveSiteRuleOverride,
+};
 
 /** 编译单条站点适配规则；供全量编译与 HostnameSuffixIndex 按需惰性编译共用，并将声明式选择器展开延迟到首次真正命中页面时。 */
 export function compileSiteRule(pack: SiteRulePack, rule: SiteRule): TranslationSiteAdapter & {observedAttributes: string[] | null} {
+    // 步骤 1：预编译并归一化主机名与路径匹配信息，推迟重型模板展开。
     const compiledHosts = rule.match.hosts.map(compileMatchHost).filter((host) => host.hostname !== '');
     const includePaths = compilePathPatterns(rule.match.paths);
     const excludePaths = compilePathPatterns(rule.match.excludePaths);
     const mode = rule.mode ?? (rule.profile ? pack.profiles?.[rule.profile]?.mode : undefined) ?? 'augment';
-    // 仅保留轻量 URL 匹配信息，把模板展开与声明式选择器构建推迟到规则真正命中页面并被读取时。
     let compiled: {recipe: SiteRecipe; adapter: TranslationSiteAdapter} | undefined;
     const ensureCompiled = () => {
         if (!compiled) {
@@ -446,8 +76,8 @@ export function compileSiteRule(pack: SiteRulePack, rule: SiteRule): Translation
             const adapter = createDeclarativeAdapter({
                 id: rule.id,
                 priority: rule.priority,
-                hosts: rule.match.hosts.map((host) => host.startsWith('*.')
-                    ? {hostname: host.slice(2), includeSubdomains: true} : host),
+                hosts: compiledHosts.map((host) => host.includeSubdomains
+                    ? {hostname: host.hostname, includeSubdomains: true} : host.hostname),
                 genericCandidatePolicy: recipe.mode === 'focus' ? 'targets-only' : 'allow',
                 targets: recipe.content!.map((content) => ({
                     selector: content.css, match: content.resolve, atomic: content.atomic, splitOnBr: content.splitOnBr,
@@ -463,6 +93,7 @@ export function compileSiteRule(pack: SiteRulePack, rule: SiteRule): Translation
         }
         return compiled;
     };
+    // 步骤 2：构造惰性适配器包装并注册 `:has(...)` 范围锚点解析器。
     let observedAttributes: string[] | null | undefined;
     let attributeDependencies: string[] | null | undefined;
     let hasScopeAnchors: string[] | null | undefined;
@@ -508,19 +139,21 @@ export function compileSiteRule(pack: SiteRulePack, rule: SiteRule): Translation
                 && matchesRulePaths(url.pathname, includePaths, excludePaths);
         },
     };
-    adapterHasScopeAnchorsResolver.set(siteAdapter, () => {
+    registerAdapterHasScopeAnchors(siteAdapter, () => {
         if (hasScopeAnchors === undefined) hasScopeAnchors = getSiteRuleHasScopeAnchors(ensureCompiled().recipe);
         return hasScopeAnchors;
     });
     return siteAdapter;
 }
 
+/** 批量编译规则包内的全部站点规则为适配器列表。 */
 export function compileSiteRulePack(pack: SiteRulePack): TranslationSiteAdapter[] {
     return pack.rules.map((rule) => compileSiteRule(pack, rule));
 }
 
 /** 公开页实测结构的窄例外；通用规则只通过 forceTranslate 显式覆盖指定元素的禁译标记。 */
 function* discoverMastodonApplicationShellTargets(root: Node, {url}: AdapterContext): Iterable<Element> {
+    // 步骤 1：校验 Mastodon 个人主页/单条嘟文 URL 及 `#mastodon` 应用外壳合法性。
     if (url.hostname !== 'mastodon.social' || !/^\/@[^/]+(?:\/\d+)?\/?$/u.test(url.pathname)) return;
     const document = root.nodeType === 9 ? root as Document : root.ownerDocument;
     const shell = document?.getElementById('mastodon');
@@ -529,12 +162,11 @@ function* discoverMastodonApplicationShellTargets(root: Node, {url}: AdapterCont
         shell.getAttribute('data-notranslate') !== 'true' && !hasContentEditableMarker(shell) &&
         !isHiddenTranslationElement(shell));
     if (!validShell() || !shell || (!root.contains(shell) && !shell.contains(root))) return;
-    // 已通过 light-DOM 包含关系；外壳内的非元素节点必有元素父级。
+    // 步骤 2：在已通过 light-DOM 包含校验的子树内遍历正文段落，让出后二次校验外壳。
     const scanRoot = root.contains(shell) ? shell : root.nodeType === 1 ? root as Element : root.parentElement!;
     const closestParagraph = scanRoot.closest('p');
     const paragraphs = closestParagraph ? [closestParagraph] : scanRoot.querySelectorAll('p');
     for (const paragraph of paragraphs) {
-        // 生成器让出后重新读取外壳，不能把刚被宿主移动或重新保护的节点继续放行。
         if (!validShell()) return;
         if (shell.contains(paragraph) && paragraph.matches('.status__content .status__content__text.translate p') &&
             !paragraph.closest('form, nav, aside, header, footer, [role="navigation"], [role="banner"], [role="complementary"]')) {
@@ -559,6 +191,7 @@ const DECORATED_BUILTIN_EXTRA_ATTRIBUTES: Readonly<Record<string, readonly strin
     ],
 };
 
+/** 获取内置规则 ID 索引表，不可变内置包走 WeakMap 缓存。 */
 function getBuiltinRuleById(builtinPack: SiteRulePack, cacheable: boolean): Map<string, SiteRule> {
     if (cacheable) {
         let cached = frozenBuiltinRuleByIdCache.get(builtinPack);
@@ -571,6 +204,7 @@ function getBuiltinRuleById(builtinPack: SiteRulePack, cacheable: boolean): Map<
     return new Map(builtinPack.rules.map((rule) => [rule.id, rule]));
 }
 
+/** 构造并缓存不可变内置规则包的主机名后缀 Trie 索引。 */
 function getBuiltinSiteRuleTrie(builtinPack: SiteRulePack): PrebuiltHostnameSuffixTrie {
     let cached = frozenBuiltinTrieCache.get(builtinPack);
     if (!cached) {
@@ -586,7 +220,9 @@ function getBuiltinSiteRuleTrie(builtinPack: SiteRulePack): PrebuiltHostnameSuff
     return cached;
 }
 
+/** 为内置专站规则附加运行时结构核验能力，并把专站依赖的额外 DOM 属性并入观察清单。 */
 function decorateBuiltinAdapter(adapter: TranslationSiteAdapter & {observedAttributes: string[] | null}): TranslationSiteAdapter {
+    // 步骤 1：按内置站点 ID 挂载专站发现或保护包装器。
     if (adapter.id === 'mastodon') {
         adapter.discoverApplicationShellTargets = discoverMastodonApplicationShellTargets;
         return adapter;
@@ -603,6 +239,7 @@ function decorateBuiltinAdapter(adapter: TranslationSiteAdapter & {observedAttri
         decorated = withFacebookPublicPostControlsProtection(
             withFacebookPublicPostReplySummaryProtection(withFacebookPublicPostDialogLabelProtection(adapter)));
     }
+    // 步骤 2：存在包装层时合并专站额外观察属性与属性依赖 getter（保留 null 广域回退语义）。
     if (decorated !== adapter) {
         const extra = DECORATED_BUILTIN_EXTRA_ATTRIBUTES[adapter.id]!;
         let resolvedObserved: string[] | null | undefined;
@@ -612,9 +249,7 @@ function decorateBuiltinAdapter(adapter: TranslationSiteAdapter & {observedAttri
             get(): string[] | null {
                 if (resolvedObserved === undefined) {
                     const base = adapter.observedAttributes;
-                    resolvedObserved = base === null
-                        ? null
-                        : [...new Set([...base, ...extra])];
+                    resolvedObserved = base === null ? null : [...new Set([...base, ...extra])];
                 }
                 return resolvedObserved;
             },
@@ -626,9 +261,7 @@ function decorateBuiltinAdapter(adapter: TranslationSiteAdapter & {observedAttri
             get(): string[] | null {
                 if (resolvedDeps === undefined) {
                     const base = adapter.attributeDependencies;
-                    resolvedDeps = base === null || base === undefined
-                        ? null
-                        : [...new Set([...base, ...extra])];
+                    resolvedDeps = base === null || base === undefined ? null : [...new Set([...base, ...extra])];
                 }
                 return resolvedDeps;
             },
@@ -637,8 +270,11 @@ function decorateBuiltinAdapter(adapter: TranslationSiteAdapter & {observedAttri
     return decorated;
 }
 
+/** 编译并按需缓存单条内置专站适配器。 */
 function compileBuiltinRule(builtinPack: SiteRulePack, rule: SiteRule, cacheable: boolean): TranslationSiteAdapter {
+    // 步骤 1：可变规则包直接编译并附加专站装饰，不写入缓存。
     if (!cacheable) return decorateBuiltinAdapter(compileSiteRule(builtinPack, rule));
+    // 步骤 2：不可变内置包按规则 ID 复用 WeakMap 缓存的装饰适配器。
     let cache = frozenBuiltinRuleCache.get(builtinPack);
     if (!cache) {
         cache = new Map();
@@ -652,11 +288,13 @@ function compileBuiltinRule(builtinPack: SiteRulePack, rule: SiteRule, cacheable
     return adapter;
 }
 
+/** 根据索引条目的内置/自定义来源分发到对应编译入口。 */
 function compileIndexedEntry(entry: IndexedSiteRuleEntry): TranslationSiteAdapter {
     if (entry.isBuiltin) return compileBuiltinRule(entry.pack, entry.rule, isCacheableRulePack(entry.pack));
     return compileCustomRule(entry.pack, entry.rule);
 }
 
+/** 编译用户自定义规则；仅在保留内置继承标记的差分补丁规则上复用内置专站装饰。 */
 function compileCustomRule(pack: SiteRulePack, rule: SiteRule): TranslationSiteAdapter {
     const adapter = compileSiteRule(pack, rule);
     return isBuiltinInheritingRule(rule) ? decorateBuiltinAdapter(adapter) : adapter;
@@ -667,12 +305,12 @@ export function createComposedSiteRuleIndex(
     builtinPack: SiteRulePack,
     settings: SiteAdaptationSettings,
 ): HostnameSuffixIndex {
-    if (!settings.enabled) {
-        return new HostnameSuffixIndex([], compileIndexedEntry);
-    }
+    // 步骤 1：关闭总开关或无自定义/停用配置时走空索引或内置 Trie 缓存快路径。
+    if (!settings.enabled) return new HostnameSuffixIndex([], compileIndexedEntry);
     if (settings.custom.rules.length === 0 && settings.disabledRuleIds.length === 0 && isCacheableRulePack(builtinPack)) {
         return new HostnameSuffixIndex(getBuiltinSiteRuleTrie(builtinPack), compileIndexedEntry);
     }
+    // 步骤 2：合并内置规则与用户覆盖规则，并过滤已停用 ID 后建索引。
     const disabled = new Set(settings.disabledRuleIds);
     const merged = new Map<string, {rule: SiteRule; pack: SiteRulePack; isBuiltin: boolean}>();
     for (const rule of builtinPack.rules) {
@@ -701,6 +339,7 @@ export function composeSiteAdaptersForUrl(
     settings: SiteAdaptationSettings,
     url: URL,
 ): TranslationSiteAdapter[] {
+    // 步骤 1：禁用状态直接返回空数组；无自定义规则时直接过滤内置命中结果。
     if (!settings.enabled) return [];
     const disabled = new Set(settings.disabledRuleIds);
     const cacheable = isCacheableRulePack(builtinPack);
@@ -713,6 +352,7 @@ export function composeSiteAdaptersForUrl(
         }
         return result;
     }
+    // 步骤 2：先收集未被停用或被覆盖的内置命中适配器。
     const customIds = new Set(settings.custom.rules.map((rule) => rule.id));
     const ordered = new Map<string, {order: number; adapter: TranslationSiteAdapter}>();
     for (const entry of matchedBuiltin) {
@@ -720,6 +360,7 @@ export function composeSiteAdaptersForUrl(
         if (disabled.has(id) || customIds.has(id)) continue;
         ordered.set(id, {order: entry.index, adapter: compileBuiltinRule(builtinPack, entry.rule, cacheable)});
     }
+    // 步骤 3：解析并叠加用户规则命中项，保留同名内置槽位顺序并追加新规则。
     const customIndex = getSiteRuleHostIndex(settings.custom);
     const builtinRuleById = getBuiltinRuleById(builtinPack, cacheable);
     const findBuiltinBase = (id: string): SiteRuleOverrideBase | undefined => {
@@ -742,41 +383,4 @@ export function composeSiteAdaptersForUrl(
 export function composeSiteAdapters(builtinPack: SiteRulePack, settings: SiteAdaptationSettings): TranslationSiteAdapter[] {
     const index = createComposedSiteRuleIndex(builtinPack, settings);
     return index.getEntries().map((entry) => index.getOrCompile(entry));
-}
-
-function outermostClosestAnchor(element: Element, selector: string): Element | null {
-    let top: Element | null = null;
-    try {
-        top = element.closest(selector);
-        while (top?.parentElement) {
-            const higher = top.parentElement.closest(selector);
-            if (!higher) break;
-            top = higher;
-        }
-    } catch {
-        return null;
-    }
-    return top;
-}
-
-/** 将 :has() 关系选择器的属性变更复验收敛到最外层匹配锚点；未命中时回退至父元素或自身。 */
-export function resolveSiteAdapterHasScopeRoots(mutationElement: Element, anchors: readonly string[]): Element[] {
-    const roots: Element[] = [];
-    for (const anchor of anchors) {
-        const matched = outermostClosestAnchor(mutationElement, anchor);
-        if (matched && !roots.includes(matched)) roots.push(matched);
-    }
-    return roots.length > 0 ? roots : [getComposedParent(mutationElement) ?? mutationElement];
-}
-
-/** 计算站点属性变更后需要复验的最小安全子树根集合。 */
-export function resolveSiteAttributeMutationRoots(
-    mutationElement: Element,
-    siteAttributes: readonly string[] | null,
-    hasScopeAnchors: readonly string[] | null,
-    fallbackDocumentRoot: Element,
-): Element[] {
-    if (siteAttributes !== null) return [getComposedParent(mutationElement) ?? mutationElement];
-    if (hasScopeAnchors === null) return [fallbackDocumentRoot];
-    return resolveSiteAdapterHasScopeRoots(mutationElement, hasScopeAnchors);
 }

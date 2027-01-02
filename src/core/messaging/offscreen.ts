@@ -278,6 +278,7 @@ const requests: {[K in OffscreenRequestType]: Validator<OffscreenRequestMap[K]>}
 export function parseOffscreenRequest<K extends OffscreenRequestType>(type: K, value: unknown): OffscreenRequestMap[K] {
     return parseMessage(value, requests[type], `Offscreen ${type}`);
 }
+/** 校验并归一化 Offscreen 响应；语音合成旧端损坏的可选句段会在校验前清洗掉。 */
 export function parseOffscreenResponse<K extends OffscreenRequestType>(type: K, value: unknown): OffscreenResponseMap[K] {
     // 旧端传来的可选句段损坏不影响有效音频；规范化后对外只暴露真实 SpeechCue。
     if (type === 'LOCAL_TTS_SYNTHESIZE' && isMessageRecord(value) && value.timings !== undefined) {

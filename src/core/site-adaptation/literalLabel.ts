@@ -13,13 +13,16 @@ const letterOrNumberPattern = /[\p{L}\p{N}]/u;
 const literalLabelReadCache = new WeakMap<SynchronousDomReadCache, WeakMap<Element, boolean>>();
 const literalTokenReadCache = new WeakMap<SynchronousDomReadCache, WeakMap<Element, boolean>>();
 
+/** 在同步 DOM 读取缓存周期内复用节点布尔判定结果。 */
 function readSyncCache(
     store: WeakMap<SynchronousDomReadCache, WeakMap<Element, boolean>>,
     element: Element,
     compute: () => boolean,
 ): boolean {
+    // 步骤 1：无活动同步读取缓存时直接计算。
     const active = getActiveDomReadCache();
     if (!active) return compute();
+    // 步骤 2：查表或计算并回填当前周期的节点缓存。
     let entries = store.get(active);
     if (!entries) {
         entries = new WeakMap();
@@ -36,6 +39,7 @@ function isOwnedArtifact(node: Node): boolean {
     return node.nodeType === 1 && (node as Element).getAttribute('data-fr-translation-owned') === 'true';
 }
 
+/** 判断元素标签是否为粗体 `b` 或斜体 `i`（命令字面标记承载标签）。 */
 function isBoldOrItalic(element: Element): boolean {
     const tag = getElementTagName(element);
     return tag === 'b' || tag === 'i';
@@ -43,10 +47,12 @@ function isBoldOrItalic(element: Element): boolean {
 
 /** 只读提取排除扩展自有节点后的元素文本，不克隆 DOM 以避免触发自定义元素构造器或站点副作用。 */
 function extractUnownedText(root: Element): string {
+    // 步骤 1：按逆序把直接子节点压入显式栈避免递归爆栈。
     const stack: Node[] = [];
     for (let index = root.childNodes.length - 1; index >= 0; index -= 1) {
         stack.push(root.childNodes[index]!);
     }
+    // 步骤 2：深度优先弹出节点并跳过扩展自有译文子树，拼接纯文本。
     let text = '';
     while (stack.length > 0) {
         const current = stack.pop()!;
@@ -61,7 +67,9 @@ function extractUnownedText(root: Element): string {
     return text;
 }
 
+/** 判定容器是否符合“首个非空节点为 b/i 字面命令，其余非空文字仅位于平衡括号中”的字面标签结构。 */
 function computeMatchesLiteralLabel(label: Element): boolean {
+    // 步骤 1：定位首个非空子节点，要求为匹配命令模式的 b/i 元素。
     let firstElement: Element | null = null;
     let firstChildIndex = -1;
     const children = label.childNodes;
@@ -82,6 +90,7 @@ function computeMatchesLiteralLabel(label: Element): boolean {
     }
     if (!firstElement) return false;
 
+    // 步骤 2：扫描后续兄弟子树，确保括号严格平衡且括号外不含字母或数字。
     let depth = 0;
     const stack: Node[] = [];
     for (let index = children.length - 1; index > firstChildIndex; index -= 1) {
@@ -129,6 +138,7 @@ function matchesLiteralLabel(label: Element): boolean {
     return readSyncCache(literalLabelReadCache, label, () => computeMatchesLiteralLabel(label));
 }
 
+/** 判定单个元素去掉双语附加译文副本后的原生文本是否匹配字面命令标记模式。 */
 function matchesLiteralTokenElement(token: Element): boolean {
     return readSyncCache(literalTokenReadCache, token, () => {
         // 双语译文是附加副本；仅译文模式的 single-slot 则包含原文，必须保留。

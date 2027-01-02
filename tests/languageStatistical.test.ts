@@ -225,4 +225,18 @@ describe('模型排序与强功能词旁证', () => {
             rankOverride.value = undefined;
         }
     });
+
+    it('模型仅返回单个或零个候选时不发生越界异常', () => {
+        rankOverride.value = [['deu', 1]];
+        try {
+            // 触发 statistical.ts 平局救援循环的 i < candidates.length 边界
+            expect(assess('Latin', english).language).toBeUndefined();
+            // 触发 identify.ts 逐句异语复核中的 candidates[1]?.score ?? 0 边界
+            rankOverride.value = [['eng', 1]];
+            const multi = 'You can close the browser after your changes have been saved. This browser supports fast reading.';
+            expect(identifyTextLanguage(multi).status).toBe('identified');
+        } finally {
+            rankOverride.value = undefined;
+        }
+    });
 });

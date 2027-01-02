@@ -32,10 +32,14 @@ export interface SiteTranslationDisplayConfig {
     translationOnlyDomains?: readonly string[];
 }
 
+/** 解析并规范化 http(s) URL 或裸域名，非法协议或无效格式返回 null。 */
 function parseSiteUrl(input: string | URL): URL | null {
+    // 步骤 1：URL 对象仅接受 http/https 协议。
     if (input instanceof URL) {
         return input.protocol === 'http:' || input.protocol === 'https:' ? input : null;
     }
+
+    // 步骤 2：校验字符串非空并拒绝非 http(s) 协议（允许 host:port）。
     if (typeof input !== 'string') return null;
     const value = input.trim();
     if (!value) return null;
@@ -47,6 +51,8 @@ function parseSiteUrl(input: string | URL): URL | null {
     } else {
         candidate = `https://${value}`;
     }
+
+    // 步骤 3：使用 URL 构造器完成最终解析。
     try {
         return new URL(candidate);
     } catch {
@@ -54,23 +60,29 @@ function parseSiteUrl(input: string | URL): URL | null {
     }
 }
 
+/** 判断规范化主机名是否为合法 IPv4 或方括号 IPv6 字面量。 */
 function isIpHostname(hostname: string): boolean {
     if (hostname.startsWith('[') && hostname.endsWith(']')) return true;
     if (!IPV4_PATTERN.test(hostname)) return false;
     return hostname.split('.').every(part => Number(part) <= 255);
 }
 
+/** 校验 DNS 主机名总长度及各标签命名合规性。 */
 function isValidDnsHostname(hostname: string): boolean {
     if (hostname.length > 253) return false;
     return hostname.split('.').every(label =>
         label.length > 0 && label.length <= 63 && DNS_LABEL_PATTERN.test(label));
 }
 
+/** 从 URL 或裸域名提取规范化小写主机名，排除通配符与非法地址。 */
 function extractNormalizedHostname(input: string | URL): string | null {
+    // 步骤 1：纯小写 ASCII 常规主机名直接命中正则快路径。
     if (typeof input === 'string' && input.length > 0 && input.length <= 253
         && CLEAN_ASCII_HOSTNAME_PATTERN.test(input)) {
         return input;
     }
+
+    // 步骤 2：完整解析 URL 并校验 IP 或 DNS 主机名格式。
     const url = parseSiteUrl(input);
     if (!url) return null;
     const hostname = url.hostname.toLowerCase().replace(/\.+$/u, '');
@@ -84,8 +96,12 @@ export function getSiteBaseDomain(input: string | URL): string | null {
     return extractNormalizedHostname(input);
 }
 
+/** 将域名列表规范化并按首次出现顺序去重，供子 frame 轻量索引使用。 */
 export function normalizeSiteDomains(value: unknown): string[] {
+    // 步骤 1：拒绝非数组输入。
     if (!Array.isArray(value)) return [];
+
+    // 步骤 2：逐项提取规范主机名并去重。
     const domains: string[] = [];
     const seen = new Set<string>();
     for (const item of value) {
@@ -110,6 +126,7 @@ export function normalizeFloatingBallDisabledDomains(value: unknown): string[] {
     return normalizeSiteDomains(value);
 }
 
+/** 判断规范主机名是否精确等于目标域名或为其点对齐子域名（IP 地址仅允许精确匹配）。 */
 function hostnameMatchesDomain(hostname: string, domain: string): boolean {
     if (hostname === domain) return true;
     if (isIpHostname(hostname) || isIpHostname(domain) || !domain.includes('.')) return false;
@@ -125,9 +142,12 @@ function isSiteInDomainList(input: string | URL, domains: unknown): boolean {
  * 供 Popup 只读打开时复用后台规范名单（如 `news.bbc.co.uk` 命中 `bbc.co.uk`），避免首屏加载 tldts。
  */
 export function findMatchingSiteDomain(input: string | URL, domains: unknown): string | null {
+    // 步骤 1：空名单或非法输入直接返回未命中。
     if (!Array.isArray(domains) || domains.length === 0) return null;
     const hostname = extractNormalizedHostname(input);
     if (!hostname) return null;
+
+    // 步骤 2：逐项执行点对齐后缀匹配并返回首个命中域。
     for (const item of domains) {
         if (typeof item !== 'string') continue;
         const normalized = extractNormalizedHostname(item);
@@ -136,14 +156,17 @@ export function findMatchingSiteDomain(input: string | URL, domains: unknown): s
     return null;
 }
 
+/** 与 domain.ts 保持 1:1 签名：判断站点是否位于「始终翻译」名单。 */
 export function isAlwaysTranslateSite(input: string | URL, domains: unknown): boolean {
     return isSiteInDomainList(input, domains);
 }
 
+/** 与 domain.ts 保持 1:1 签名：判断站点是否位于「禁用扩展」名单。 */
 export function isExtensionDisabledOnSite(input: string | URL, domains: unknown): boolean {
     return isSiteInDomainList(input, domains);
 }
 
+/** 与 domain.ts 保持 1:1 签名：判断站点是否位于「隐藏悬浮球」名单。 */
 export function isFloatingBallDisabledOnSite(input: string | URL, domains: unknown): boolean {
     return isSiteInDomainList(input, domains);
 }
@@ -153,6 +176,7 @@ export function isSameOriginIframeDisabledOnSite(input: string | URL, domains: u
     return isSiteInDomainList(input, domains);
 }
 
+/** 与 domain.ts 保持 1:1 签名：命中仅译文名单时覆盖全局显示模式为 0。 */
 export function resolveSiteTranslationDisplay(config: SiteTranslationDisplayConfig, input: string | URL): number {
     return config.translationOnlyDomains?.length && isSiteInDomainList(input, config.translationOnlyDomains)
         ? 0 : config.display;
@@ -173,6 +197,7 @@ export function resolveSiteInformationHighlightAutoEnabled(
     return config.informationHighlight?.enabled === true;
 }
 
+/** 与 domain.ts 保持 1:1 签名：判断当前页面是否应自动启动全文翻译。 */
 export function shouldAutoTranslatePage(input: string | URL, config: AutoTranslatePageConfig): boolean {
     if (config.on !== true) return false;
     if (isExtensionDisabledOnSite(input, config.disabledExtensionDomains)) return false;
@@ -180,11 +205,13 @@ export function shouldAutoTranslatePage(input: string | URL, config: AutoTransla
     return isAlwaysTranslateSite(input, config.alwaysTranslateDomains);
 }
 
+/** 创建不依赖 tldts 的轻量内容快照域名索引，支持点对齐父域逐级查询。 */
 function createSubframeDomainIndex() {
     let entries: unknown[] = [];
     let domains = new Set<string>();
     return {
         update(value: unknown): void {
+            // 步骤 1：对比数组快照，未变更时跳过重建。
             const next = Array.isArray(value) ? value : [];
             if (next.length === entries.length) {
                 let unchanged = true;
@@ -193,14 +220,18 @@ function createSubframeDomainIndex() {
                 }
                 if (unchanged) return;
             }
+            // 步骤 2：拷贝快照并重建规范域名集合。
             entries = next.slice();
             domains = new Set(normalizeSiteDomains(next));
         },
         isEmpty: () => domains.size === 0,
         matches(hostname: string | null): boolean {
+            // 步骤 1：空主机/空索引直接返回，精确命中时立即返回 true。
             if (!hostname || domains.size === 0) return false;
             if (domains.has(hostname)) return true;
             if (isIpHostname(hostname)) return false;
+
+            // 步骤 2：逐级剥离最左标签执行点对齐后缀匹配（跳过单标签 TLD）。
             let dot = hostname.indexOf('.');
             while (dot >= 0) {
                 const suffix = hostname.slice(dot + 1);
@@ -213,7 +244,9 @@ function createSubframeDomainIndex() {
     };
 }
 
+/** 创建内容脚本与 Popup 专用的轻量站点规则匹配器（与 domain.ts 行为 1:1 对齐）。 */
 export function createSiteRuleMatcher(initialConfig: AutoTranslatePageConfig & InformationHighlightSiteConfig) {
+    // 步骤 1：建立四组轻量域名索引并初始化单条地址缓存。
     const always = createSubframeDomainIndex();
     const disabled = createSubframeDomainIndex();
     const highlightEnabled = createSubframeDomainIndex();
@@ -228,6 +261,8 @@ export function createSiteRuleMatcher(initialConfig: AutoTranslatePageConfig & I
         if (key !== lastInput) { lastInput = key; lastHostname = extractNormalizedHostname(input); }
         return lastHostname;
     };
+
+    // 步骤 2：定义配置刷新方法并应用初始配置。
     const update = (config: AutoTranslatePageConfig & InformationHighlightSiteConfig): void => {
         enabled = config.on === true;
         automatic = config.autoTranslate === true;
@@ -239,6 +274,8 @@ export function createSiteRuleMatcher(initialConfig: AutoTranslatePageConfig & I
     };
     const isExtensionDisabled = (input: string | URL): boolean => !disabled.isEmpty() && disabled.matches(resolveHost(input));
     update(initialConfig);
+
+    // 步骤 3：返回与 domain.ts 相同的判定接口对象。
     return {
         update,
         isExtensionDisabled,

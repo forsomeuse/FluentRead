@@ -67,6 +67,7 @@ export function assertOnnxWasmRuntimeSupported(variant: OnnxWasmVariant = resolv
     }
 }
 
+/** 解析打包在扩展 `fluent-read-ai` 目录下的 ONNX WASM 与 MJS 运行时资源地址。 */
 export function resolveOnnxWasmAssetPaths(
     resolveUrl: (path: string) => string,
     options: {leadingSlash?: boolean; variant?: OnnxWasmVariant} = {},
@@ -97,35 +98,43 @@ const MAX_ALLOWED_ATTEMPTS = 3;
 const initializedBackends = new WeakSet<object>();
 const backendQueues = new WeakMap<object, Promise<void>>();
 
+/** 将重试次数限制在 `[1, 3]` 安全范围内（非有限数回退默认值）。 */
 function boundedAttempts(value: number | undefined): number {
     if (!Number.isFinite(value)) return DEFAULT_MAX_ATTEMPTS;
     return Math.min(MAX_ALLOWED_ATTEMPTS, Math.max(1, Math.floor(value!)));
 }
 
+/** 检查字节流头部是否匹配标准 WebAssembly v1 魔数与版本号。 */
 function isWasmBinary(value: Uint8Array): boolean {
     return value.byteLength >= WASM_HEADER.length
         && WASM_HEADER.every((byte, index) => value[index] === byte);
 }
 
+/** 构造保留原始 cause 的 ONNX WASM 二进制加载失败异常。 */
 function loadError(url: string, cause: unknown): Error {
     return new Error(`ONNX_WASM_BINARY_LOAD_FAILED:${url}`, {cause});
 }
 
+/** 构造标记 `retryable: false` 的不可重试错误。 */
 function nonRetryableError(message: string): Error & {retryable: false} {
     return Object.assign(new Error(message), {retryable: false as const});
 }
 
+/** 判断异常是否显式标记为不可重试。 */
 function isNonRetryable(error: unknown): boolean {
     return typeof error === 'object' && error !== null
         && (error as {retryable?: unknown}).retryable === false;
 }
 
+/** 读取原始 `.wasm` 或流式解压旧 `.gz` 响应并校验 WebAssembly 魔数。 */
 async function decompressResponse(response: Response, url: string): Promise<Uint8Array> {
+    // 步骤 1：校验 HTTP 响应状态（仅 5xx 允许重试）。
     if (!response.ok) {
         const error = new Error(`HTTP_${response.status}`) as Error & {retryable?: boolean};
         error.retryable = response.status >= 500;
         throw error;
     }
+    // 步骤 2：原始 `.wasm` 路径直接读取字节并校验魔数；旧 `.gz` 路径经 DecompressionStream 解压后校验。
     if (url.split(/[?#]/, 1)[0]!.endsWith('.wasm')) {
         const bytes = new Uint8Array(await response.arrayBuffer());
         if (!isWasmBinary(bytes)) throw nonRetryableError(`ONNX_WASM_BINARY_INVALID:${url}`);
@@ -164,6 +173,7 @@ export async function loadCompressedWasmBinary(
     throw loadError(url, lastError);
 }
 
+/** 禁用 Worker 代理模式并绑定静态打包的 ONNX MJS/WASM 资产路径。 */
 export function configureOnnxWasmBackend(
     backend: OnnxWasmBackend,
     paths: {mjs: string; wasm: string},
@@ -179,6 +189,7 @@ export async function withCompressedWasmBinary<T>(
     initialize: () => Promise<T>,
     options?: CompressedWasmLoadOptions,
 ): Promise<T> {
+    // 步骤 1：在同一个 backend 对象上串行排队，防止并发初始化互相覆盖 wasmBinary。
     const previous = backendQueues.get(backend) || Promise.resolve();
     let release!: () => void;
     const gate = new Promise<void>((resolve) => { release = resolve; });
@@ -186,6 +197,7 @@ export async function withCompressedWasmBinary<T>(
     backendQueues.set(backend, queued);
     await previous;
 
+    // 步骤 2：首次初始化时临时注入解压二进制，完成后无论成败均释放引用并推进队列。
     try {
         if (initializedBackends.has(backend)) return await initialize();
         backend.wasmBinary = await loadCompressedWasmBinary(url, options);

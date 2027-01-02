@@ -20,6 +20,7 @@ export type SandboxErrorCode =
 export class SandboxError extends Error {
     readonly code: SandboxErrorCode;
 
+    /** 初始化沙箱执行错误并记录稳定的错误码。 */
     constructor(code: SandboxErrorCode, message: string) {
         super(message);
         this.name = 'SandboxError';
@@ -105,6 +106,7 @@ return '${DEFINED_ENVELOPE_PREFIX}' + serialized + '}';
 
 let modulePromise: ReturnType<typeof newQuickJSWASMModuleFromVariant> | undefined;
 
+/** 校验沙箱脚本参数列表数量、合法标识符、禁用保留字与唯一性。 */
 function validateParamNames(params: readonly string[], argsLength: number): void {
     if (params.length > MAX_PARAM_COUNT || params.length !== argsLength) {
         throw new SandboxError('INVALID_PARAM_NAME', 'Sandbox parameter list length mismatch or exceeds limit');
@@ -118,7 +120,9 @@ function validateParamNames(params: readonly string[], argsLength: number): void
     }
 }
 
+/** 将沙箱入参包装为保留 undefined 语义的 JSON 信封，并校验 UTF-8 输入字节上限。 */
 function serializeSandboxArgs(args: readonly unknown[], maxInputBytes: number): string {
+    // 步骤 1：剔除不可序列化的函数与 Symbol 参数，区分 undefined 与显式 JSON 值。
     const envelopes = args.map((arg) => {
         if (arg === undefined) return {d: 0};
         if (typeof arg === 'function' || typeof arg === 'symbol') {
@@ -126,6 +130,7 @@ function serializeSandboxArgs(args: readonly unknown[], maxInputBytes: number): 
         }
         return {d: 1, v: arg};
     });
+    // 步骤 2：序列化并按 UTF-8 字节上限执行熔断校验。
     let serialized: string;
     try {
         serialized = JSON.stringify(envelopes);
@@ -141,6 +146,7 @@ function serializeSandboxArgs(args: readonly unknown[], maxInputBytes: number): 
 
 /** 在受限 QuickJS WASM 实例中执行纯脚本，通过全局句柄注入参数并返回 JSON 解码结果或 undefined。 */
 export async function runQuickJsSandbox(request: QuickJsExecutionRequest): Promise<unknown> {
+    // 步骤 1：合并安全限额并预校验脚本长度、参数名与输入字节大小。
     const limits: QuickJsSandboxLimits = {...DEFAULT_SANDBOX_LIMITS, ...request.limits};
     if (request.script.length > limits.maxScriptLength) {
         throw new SandboxError('SCRIPT_TOO_LARGE', 'Sandbox script exceeds maximum length');
@@ -149,6 +155,7 @@ export async function runQuickJsSandbox(request: QuickJsExecutionRequest): Promi
     const serializedArgs = serializeSandboxArgs(request.args, limits.maxInputBytes);
     const serializedNames = JSON.stringify(request.params);
 
+    // 步骤 2：懒加载 QuickJS WASM 模块，为本次执行创建独立隔离运行时与超时中断器。
     modulePromise ??= newQuickJSWASMModuleFromVariant(release).catch((error) => {
         modulePromise = undefined;
         throw error;
@@ -167,6 +174,7 @@ export async function runQuickJsSandbox(request: QuickJsExecutionRequest): Promi
         return false;
     });
 
+    // 步骤 3：通过全局字符串句柄零插值注入代码与参数，执行后严格释放 VM 句柄并解码结果。
     const context = runtime.newContext();
     try {
         const injectString = (key: string, value: string): void => {

@@ -57,9 +57,11 @@ const labelTokenPattern = /[\p{L}\p{N}\p{M}_]+(?:-[\p{L}\p{N}\p{M}_]+)*(?:[+#]+[
 
 /** 短标签中的所有词都必须是词表内的完整写法；允许原有分隔符与标点。 */
 export function hasOnlyCommonWebTerms(text: unknown): boolean {
+    // 步骤 1：校验输入并提取短标签中的词元列表。
     if (typeof text !== 'string') return false;
     const words = text.match(labelTokenPattern);
     if (!words) return false;
+    // 步骤 2：逐词核对白名单，Go 仅在与其他编程语言并列枚举时视为专名。
     let hasGo = false;
     let hasOtherProgrammingLanguage = false;
     for (const word of words) {
@@ -73,10 +75,12 @@ export function hasOnlyCommonWebTerms(text: unknown): boolean {
     return !hasGo || hasOtherProgrammingLanguage;
 }
 
+/** 在一段或多段文本中匹配默认保留的常用技术术语（用户词条优先占用）。 */
 export function matchCommonWebTerms(
     source: string | readonly string[],
     userEntries: readonly GlossaryProtectionEntry[] = [],
 ): GlossaryProtectionEntry[] {
+    // 步骤 1：归一化输入并用预编译正则单遍筛出可能出现的内置术语候选。
     const texts = typeof source === 'string' ? [source]
         : Array.isArray(source) ? source.filter(text => typeof text === 'string') : [];
     const seen = new Set<GlossaryProtectionEntry>();
@@ -91,6 +95,7 @@ export function matchCommonWebTerms(
         }
     }
     if (!seen.size) return [];
+    // 步骤 2：合并用户词条优先于内置候选，复用词边界与长词优先匹配并返回实际命中的内置术语。
     const candidates = entries.filter(entry => seen.has(entry));
     const ordered = [...userEntries, ...candidates];
     const matched = new Set(texts.flatMap(text => findGlossaryMatches(text.normalize('NFC'), ordered).map(match => match.entry)));

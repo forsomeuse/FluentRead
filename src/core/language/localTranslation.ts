@@ -52,11 +52,13 @@ const NLLB_LANGUAGE_CODES: Readonly<Record<string, string>> = {
     'zh-Hans': 'zho_Hans', 'zh-Hant': 'zho_Hant', zh: 'zho_Hans',
 };
 
+/** 将归一化标签映射为 Hy-MT3 支持的带脚本语言代码（如 kk-Cyrl、mn-Cyrl）。 */
 function resolveHunyuan3ScriptedLanguage(normalized: string): string | undefined {
     const parts = normalized.replace(/_/gu, '-').toLowerCase().split('-');
     return HUNYUAN3_SCRIPTED_LANGUAGES[`${parts[0]}-${parts[1]}`];
 }
 
+/** 提取规范化语言代码的主语言部分并映射旧式本地模型别名（nb→no、fil→tl）。 */
 function languageBase(value: string): string {
     const canonical = normalizeDetectedLanguageCode(value) || value.trim().toLowerCase();
     const base = canonical.split('-')[0]!;
@@ -73,12 +75,15 @@ export function resolveLocalTranslationLanguageCode(
     languageValue: unknown,
     textForAutoDetection = '',
 ): string {
+    // 步骤 1：解析目标模型元数据并归一化显式传入的语言标签。
     const model = normalizeLocalTranslationModel(modelValue);
     const modelMeta = getLocalTranslationModel(model);
     const raw = typeof languageValue === 'string' ? languageValue.trim() : '';
     let normalized = raw && raw.toLowerCase() !== 'auto'
         ? normalizeChineseLanguageCode(raw)
         : '';
+
+    // 步骤 2：未指定语言时基于输入文本执行自动识别（混元引擎仅采信高置信结果）。
     if (!normalized) {
         if (!textForAutoDetection.trim()) throw new Error('本地模型无法自动识别空文本，请指定源语言');
         if (modelMeta.engine === 'hunyuan') {
@@ -91,6 +96,7 @@ export function resolveLocalTranslationLanguageCode(
         }
     }
 
+    // 步骤 3：按 OPUS、混元 Hy-MT2/3、NLLB 或 M2M100 词表校验并映射最终语言代码。
     const base = languageBase(normalized);
     if (modelMeta.opusLanguages) {
         if (modelMeta.opusLanguages.includes(base)) return base;

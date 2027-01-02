@@ -38,6 +38,7 @@ const STATE_KEYS: Readonly<Record<Exclude<ContextMenuTitleState, 'translate'>, s
     enableSite: 'contextMenu.enableSite',
 };
 
+/** 按菜单项状态与动作解析不含快捷键后缀的基础本地化标题。 */
 function baseTitle(presentation: ContextMenuItemPresentation, language: UiLanguage): string {
     const {state} = presentation.title;
     if (state !== 'translate') return translate(STATE_KEYS[state], language);

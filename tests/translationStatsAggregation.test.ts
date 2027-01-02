@@ -94,6 +94,9 @@ describe('核心统计时间分桶与输入清洗', () => {
 
         expect(normalizeIdentifier('  foo\u0007  bar  ', 'field')).toBe('foo bar');
         expect(normalizeIdentifier('   ', 'field', true)).toBe('');
+        // Regression: truncating at STATS_MAX_IDENTIFIER_LENGTH must not split a UTF-16 surrogate pair.
+        const withEmojiAtBoundary = `${'a'.repeat(199)}😀tail`;
+        expect(normalizeIdentifier(withEmojiAtBoundary, 'field')).toBe('a'.repeat(199));
         expect(() => normalizeIdentifier(123, 'field')).toThrow(TypeError);
         expect(() => normalizeIdentifier('   ', 'field')).toThrow(TypeError);
         expect(optionalIdentifier(undefined, 'field')).toBeUndefined();

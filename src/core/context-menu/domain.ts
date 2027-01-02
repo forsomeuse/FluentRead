@@ -69,8 +69,10 @@ export type ContextMenuEntryPreferences = Partial<Record<ContextMenuActionId, bo
 
 /** 只接受已知入口的布尔值，避免旧配置或导入文件把无效键写回存储。 */
 export function normalizeContextMenuEntryPreferences(value: unknown): ContextMenuEntryPreferences {
+    // 步骤 1：拒绝非对象输入并返回空偏好映射。
     const preferences: ContextMenuEntryPreferences = {};
     if (!value || typeof value !== 'object') return preferences;
+    // 步骤 2：仅提取由右键菜单设置持有的入口布尔值。
     const source = value as Record<string, unknown>;
     for (const entry of CONTEXT_MENU_ENTRIES) {
         const preferred = source[entry.id];
@@ -171,7 +173,9 @@ const BUCKETS_WITH_SITE_TOGGLE: ReadonlySet<ContextMenuBucket> = new Set(
     BUCKET_ORDER.filter((bucket) => ENTRIES_BY_BUCKET[bucket].some((entry) => entry.id === 'toggleSite')),
 );
 
+/** 按单个右键场景生成直达项或品牌分组子菜单结构。 */
 function buildBucketPlan(bucket: ContextMenuBucket, toggles: ContextMenuEntryToggles): ContextMenuPlanItem[] {
+    // 步骤 1：筛选该场景启用的菜单入口；无启用项或单入口直接返回直达结构。
     const enabled = ENTRIES_BY_BUCKET[bucket].filter((entry) => toggles[entry.id]);
     if (enabled.length === 0) return [];
     const contexts = CONTEXT_MENU_BUCKET_CONTEXTS[bucket];
@@ -185,6 +189,7 @@ function buildBucketPlan(bucket: ContextMenuBucket, toggles: ContextMenuEntryTog
             contexts,
         })];
     }
+    // 步骤 2：多入口自动收敛为品牌父分组与子项列表。
     const groupId = contextMenuItemId(bucket, 'group');
     return [
         Object.freeze({
@@ -210,6 +215,7 @@ export function buildContextMenuPlan(toggles: ContextMenuEntryToggles): readonly
     return Object.freeze(BUCKET_ORDER.flatMap((bucket) => buildBucketPlan(bucket, toggles)));
 }
 
+/** 判定右键动作在指定页面类型（普通网页/PDF/文档阅读器/不支持页）下是否可用。 */
 function isActionSupportedOnPage(action: ContextMenuActionId, pageKind: ContextMenuPageKind): boolean {
     if (pageKind === 'unsupported') return false;
     if (pageKind === 'documentReader') return action === 'translateSelection';
@@ -217,6 +223,7 @@ function isActionSupportedOnPage(action: ContextMenuActionId, pageKind: ContextM
     return true;
 }
 
+/** 根据动作类型、页面分类与翻译进度推导菜单项标题状态。 */
 function resolveActionTitleState(
     action: ContextMenuActionId,
     state: ContextMenuPageState,
@@ -230,6 +237,7 @@ function resolveActionTitleState(
     return 'translate';
 }
 
+/** 将单个非分组菜单项解析为包含可见性、标题状态与实际点击动作的展示对象。 */
 function resolveActionItem(
     item: ContextMenuPlanItem,
     state: ContextMenuPageState,
@@ -237,6 +245,7 @@ function resolveActionItem(
     pageKind: ContextMenuPageKind,
     siteRecoveryMenuItemId: string | null,
 ): ContextMenuItemPresentation {
+    // 步骤 1：当前页面不支持该动作时直接隐藏。
     const action = item.action!;
     if (!isActionSupportedOnPage(action, pageKind)) {
         return Object.freeze<ContextMenuItemPresentation>({
@@ -246,8 +255,8 @@ function resolveActionItem(
             action,
         });
     }
+    // 步骤 2：网站被关闭时不留死入口，优先保留或改写首个恢复入口。
     if (state.isSiteDisabled && (pageKind === 'web' || pageKind === 'pdf')) {
-        // 网站被关闭时不留死入口：优先复用已有网站开关，否则改写该场景首个入口为恢复使用，其余项隐藏。
         const canRecover = BUCKETS_WITH_SITE_TOGGLE.has(item.bucket)
             && (item.role === 'standalone' || item.menuItemId === siteRecoveryMenuItemId);
         return Object.freeze<ContextMenuItemPresentation>({
@@ -257,6 +266,7 @@ function resolveActionItem(
             action: canRecover ? 'toggleSite' : action,
         });
     }
+    // 步骤 3：正常可用状态下生成标题描述并按需附加快捷键提示。
     const definition = DEFINITION_BY_ACTION[action];
     const titleState = resolveActionTitleState(action, state, pageKind);
     return Object.freeze<ContextMenuItemPresentation>({
@@ -279,6 +289,7 @@ export function resolveContextMenuPresentation(
     state: ContextMenuPageState,
     options: ContextMenuDisplayOptions,
 ): readonly ContextMenuItemPresentation[] {
+    // 步骤 1：确定页面类型并选出各分组停用站点时用于恢复的菜单项 ID。
     const pageKind: ContextMenuPageKind = state.pageKind ?? 'web';
     const recoveryByBucket: Record<ContextMenuBucket, string | null> = {
         selection: null,
@@ -301,6 +312,7 @@ export function resolveContextMenuPresentation(
         }
     }
 
+    // 步骤 2：先解析全部直达项与子项并记录拥有可见子项的父分组。
     const result = new Array<ContextMenuItemPresentation>(plan.length);
     const visibleGroups = new Set<string>();
     const groupIndices: number[] = [];
@@ -314,6 +326,7 @@ export function resolveContextMenuPresentation(
         result[i] = presentation;
         if (presentation.visible && item.parentId) visibleGroups.add(item.parentId);
     }
+    // 步骤 3：回填父分组可见性与标题状态并返回结果数组。
     const siteDisabled = state.isSiteDisabled && (pageKind === 'web' || pageKind === 'pdf');
     for (let g = 0; g < groupIndices.length; g += 1) {
         const index = groupIndices[g]!;

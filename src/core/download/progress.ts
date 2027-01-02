@@ -57,10 +57,13 @@ function isByteCount(value: unknown): value is number {
 
 /** 跨上下文数据不可信：只接受非负有限数值，并保证已接收量不会超过总量。 */
 export function normalizeDownloadProgress(value: unknown): DownloadProgress | undefined {
+    // 步骤 1：校验顶层对象结构与非负有限字节数。
     if (!value || typeof value !== 'object') return undefined;
     const {loaded, total, transfer} = value as Partial<DownloadProgress>;
     if (!isByteCount(loaded) || !isByteCount(total)) return undefined;
     const result: DownloadProgress = {loaded, total: total > 0 ? Math.max(total, loaded) : 0};
+
+    // 步骤 2：如携带来源状态，校验枚举值与重试计数合法性后保留。
     if (transfer && typeof transfer === 'object') {
         const {source, state, attempt, attempts} = transfer;
         if (['modelscope', 'huggingface', 'hf-mirror', 'other'].includes(source) && ['connecting', 'receiving'].includes(state)
@@ -76,6 +79,7 @@ export function downloadProgressPercent(progress: DownloadProgress): number | un
     return progress.total > 0 ? Math.min(100, Math.floor(progress.loaded * 100 / progress.total)) : undefined;
 }
 
+/** 将字节数格式化为不随界面语言变化的十进制 MB 或 GB 体积文本。 */
 export function formatDownloadBytes(bytes: number): string {
     if (bytes >= 1_000_000_000) return `${(bytes / 1_000_000_000).toFixed(2)} GB`;
     return `${(bytes / 1_000_000).toFixed(bytes >= 10_000_000 ? 0 : 1)} MB`;
@@ -110,14 +114,19 @@ export function createDownloadProgressTracker(
     expectedTotal: number,
     report: (progress: DownloadProgress) => void,
 ): {file(): DownloadFileProgress; transfer(status: ModelDownloadStatus): void} {
+    // 步骤 1：初始化多文件进度台账与可选的来源状态。
     const files: Array<{loaded: number; total?: number}> = [];
     let transfer: ModelDownloadStatus | undefined;
+
+    // 步骤 2：定义汇总发布函数，全文件大小已知后切换为精确总量。
     const publish = () => {
         const loaded = files.reduce((sum, file) => sum + file.loaded, 0);
         const known = files.reduce((sum, file) => sum + Math.max(file.total ?? 0, file.loaded), 0);
         const sized = files.length >= fileCount && files.every(file => file.total !== undefined);
         report({loaded, total: sized ? known : expectedTotal > 0 ? Math.max(expectedTotal, known) : 0, ...(transfer ? {transfer} : {})});
     };
+
+    // 步骤 3：返回来源状态更新器与单文件句柄工厂。
     return {
         transfer(status) {
             transfer = status;
@@ -183,6 +192,7 @@ export function createDownloadProgressPublisher(
     send: (message: DownloadProgressMessage) => void,
     options: {now?: () => number; intervalMs?: number; heartbeatIntervalMs?: number} = {},
 ): DownloadProgressPublisher {
+    // 步骤 1：归一化时钟、限频间隔与可选保活心跳周期，并初始化状态表。
     const now = options.now ?? Date.now;
     const intervalMs = options.intervalMs ?? 300;
     const heartbeatIntervalMs = typeof options.heartbeatIntervalMs === 'number' && Number.isFinite(options.heartbeatIntervalMs) && options.heartbeatIntervalMs > 0
@@ -195,6 +205,7 @@ export function createDownloadProgressPublisher(
     const heartbeats = new Map<string, ReturnType<typeof setInterval>>();
     let disposed = false;
 
+    // 步骤 2：封装心跳启停逻辑，避免长连接停顿期间后台休眠或定时器泄漏。
     const stopHeartbeat = (id: string) => {
         const timer = heartbeats.get(id);
         if (timer !== undefined) {
@@ -215,6 +226,7 @@ export function createDownloadProgressPublisher(
         heartbeats.set(id, timer);
     };
 
+    // 步骤 3：组装限频发布、结束清理、跟踪包装与幂等销毁接口。
     const publisher: DownloadProgressPublisher = {
         report(id, progress, reportOptions) {
             if (disposed) return;
@@ -278,11 +290,14 @@ export function createDownloadProgressPublisher(
 export function createCoalescedDownloadNotifier<T>(
     send: (value: T) => Promise<void>, timeoutMs = 1000,
 ): {notify(value: T): Promise<void>; dispose(): void} {
+    // 步骤 1：维护单飞在途请求、最新待发快照与等待超时清理集合。
     let active: Promise<void> | undefined;
     let queued: T | undefined;
     let hasQueued = false;
     let disposed = false;
     const waiters = new Set<() => void>();
+
+    // 步骤 2：启动发送并在完成后自动续发队列中的最新快照。
     const start = (value: T): Promise<void> => {
         const request = Promise.resolve().then(() => {if (!disposed) return send(value);}).catch(() => undefined);
         active = request;
@@ -296,6 +311,8 @@ export function createCoalescedDownloadNotifier<T>(
         });
         return request;
     };
+
+    // 步骤 3：对外提供合并通知与资源销毁方法。
     return {
         notify(value) {
             if (disposed) return Promise.resolve();

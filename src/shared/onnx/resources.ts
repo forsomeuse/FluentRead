@@ -15,6 +15,7 @@ export interface InferencePacerOptions {
     maxRestMs?: number;
 }
 
+/** 依据逻辑核数与内存提示计算推荐的并发任务数与 WASM 线程数上限。 */
 export function localInferenceLimits(cores: number = globalThis.navigator?.hardwareConcurrency ?? 1, memory: number = (globalThis.navigator as {deviceMemory?: number})?.deviceMemory ?? 8) {
     const hardware = Number.isFinite(cores) && cores >= 1 ? Math.floor(cores) : 1;
     const sufficientMemory = memory > 4;
@@ -29,6 +30,7 @@ export function localInferenceLimits(cores: number = globalThis.navigator?.hardw
 let singleThread = false;
 /** 失败后的全新 Worker 将线程数锁定为一，避免重复尝试不可用的 pthread。 */
 export function forceSingleThreadInference(): void { singleThread = true; }
+/** 返回当前运行时实际可启用的 WASM 推理线程数（未跨源隔离或降级单线程时返回 1）。 */
 export function localWasmThreads(): number {
     return !singleThread && globalThis.crossOriginIsolated === true && typeof SharedArrayBuffer !== 'undefined'
         ? localInferenceLimits().threads : 1;
@@ -59,13 +61,16 @@ export function localCooperativePacerOptions(
     return {maxRestMs: hardware >= 6 ? MULTICORE_COOPERATIVE_YIELD_MS : LOW_CORE_COOPERATIVE_YIELD_MS};
 }
 
+/** 创建支持交互/批量双优先级与取消安全的有界本地推理并发闸门。 */
 export function createLocalInferenceBudget(limit: number) {
+    // 步骤 1：维护活跃计数及交互/批量两条等待队列。
     let active = 0;
     let consecutiveInteractive = 0;
     type Waiter = {start(): void; cancel(): void};
     const waiting: Waiter[] = [];
     const interactive: Waiter[] = [];
     return async function run<T>(operation: () => Promise<T>, signal?: AbortSignal, priority?: 'interactive' | 'batch'): Promise<T> {
+        // 步骤 2：槽位已满时入队等待，并在 AbortSignal 触发时安全移除队列项。
         if (signal?.aborted) throw new DOMException('本地推理已取消', 'AbortError');
         if (active < limit) active++;
         else await new Promise<void>((resolve, reject) => {
@@ -76,12 +81,12 @@ export function createLocalInferenceBudget(limit: number) {
             };
             queue.push(entry); signal?.addEventListener('abort', entry.cancel, {once: true});
         });
+        // 步骤 3：执行任务并在 finally 中归还槽位，连续 3 次交互后让出一次给批量任务防饿死。
         try {
             if (signal?.aborted) throw new DOMException('本地推理已取消', 'AbortError');
             return await operation();
         } finally {
             active--;
-            // 不打断正在生成的句子。两队都在等待时，连续三次交互后给正文一个槽。
             const preferInteractive = interactive.length > 0 && (!waiting.length || consecutiveInteractive < 3);
             consecutiveInteractive = preferInteractive && waiting.length ? consecutiveInteractive + 1 : 0;
             (preferInteractive ? interactive : waiting).shift()?.start();
@@ -89,14 +94,17 @@ export function createLocalInferenceBudget(limit: number) {
     };
 }
 
+/** 创建按 70% CPU 计算预算自动插入休眠间歇的串行执行调度器。 */
 export function createInferencePacer(
     now = () => performance.now(),
     sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms)),
     defaultMaxRestMs = DEFAULT_MAX_PACER_REST_MS,
 ) {
+    // 步骤 1：维护下次可运行时间点与串行 Promise 尾链。
     let readyAt = 0;
     let tail: Promise<void> = Promise.resolve();
     return function run<T>(operation: () => Promise<T>, options?: InferencePacerOptions): Promise<T> {
+        // 步骤 2：串行等待冷却剩余时间，执行任务后按 3/7 比例（受上限封顶）推进下次冷却时间。
         const result = tail.then(async () => {
             const skipRest = options?.skipRest === true;
             if (!skipRest) {
@@ -133,8 +141,10 @@ export function compileSharedWasmModule(
     url: string,
     loadBytes?: () => Promise<BufferSource>,
 ): Promise<WebAssembly.Module> {
+    // 步骤 1：命中同 URL 缓存 Promise 时直接复用。
     const existing = sharedWasmModules.get(url);
     if (existing) return existing;
+    // 步骤 2：优先流式编译，失败或自定义加载器时回退缓冲编译，失败自动剔除缓存。
     const pending = (async () => {
         if (!loadBytes && typeof WebAssembly.compileStreaming === 'function' && typeof fetch === 'function') {
             try {
@@ -155,6 +165,7 @@ export function compileSharedWasmModule(
     return pending;
 }
 
+/** 清空共享预编译 WebAssembly.Module 缓存表。 */
 export function clearSharedWasmModuleCache(): void {
     sharedWasmModules.clear();
 }

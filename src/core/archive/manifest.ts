@@ -116,12 +116,14 @@ const SENSITIVE_QUERY_KEYS = new Set([
 
 /** 清洗归档记录中的来源 URL：仅保留 http/https、移除用户凭据与敏感查询参数。 */
 export function sanitizeArchiveSourceUrl(rawUrl: unknown): string | undefined {
+    // 步骤 1：校验字符串非空并解析为仅限 http/https 的 URL 对象。
     if (typeof rawUrl !== 'string') return undefined;
     const trimmed = rawUrl.trim();
     if (!trimmed) return undefined;
     try {
         const parsed = new URL(trimmed);
         if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return undefined;
+        // 步骤 2：清空用户名密码并逐项剔除敏感查询参数。
         parsed.username = '';
         parsed.password = '';
         for (const key of Array.from(parsed.searchParams.keys())) {
@@ -167,7 +169,9 @@ const VALID_SKIP_REASONS = new Set<ArchiveSkipReason>([
     'network-error',
 ]);
 
+/** 解析并严格校验单条归档双语段落记录。 */
 function parseSegmentRecord(value: unknown): ArchiveSegmentRecord | null {
+    // 步骤 1：校验主键、原文、可选译文及枚举/整型字段范围。
     if (!isRecord(value)) return null;
     if (typeof value.id !== 'number' || !Number.isSafeInteger(value.id) || value.id < 0) return null;
     if (typeof value.source !== 'string') return null;
@@ -176,6 +180,7 @@ function parseSegmentRecord(value: unknown): ArchiveSegmentRecord | null {
     if (value.headingLevel !== undefined && (typeof value.headingLevel !== 'number' || !Number.isSafeInteger(value.headingLevel) || value.headingLevel < 1 || value.headingLevel > 6)) return null;
     if (value.cfi !== undefined && typeof value.cfi !== 'string') return null;
     if (value.pageNumber !== undefined && (typeof value.pageNumber !== 'number' || !Number.isSafeInteger(value.pageNumber) || value.pageNumber < 1)) return null;
+    // 步骤 2：剔除未声明字段并返回规范化段落对象。
     return {
         id: value.id,
         source: value.source,
@@ -187,7 +192,9 @@ function parseSegmentRecord(value: unknown): ArchiveSegmentRecord | null {
     };
 }
 
+/** 解析并严格校验单条批注、生词或实体高亮记录及其可选定位信息。 */
 function parseHighlightItem(value: unknown): ArchiveHighlightItem | null {
+    // 步骤 1：校验主键、类别、引用原文及可选译文/笔记/颜色字段。
     if (!isRecord(value)) return null;
     if (typeof value.id !== 'string' || !value.id.trim()) return null;
     if (typeof value.kind !== 'string' || !VALID_HIGHLIGHT_KINDS.has(value.kind as ArchiveHighlightItem['kind'])) return null;
@@ -195,6 +202,7 @@ function parseHighlightItem(value: unknown): ArchiveHighlightItem | null {
     if (value.translation !== undefined && typeof value.translation !== 'string') return null;
     if (value.note !== undefined && typeof value.note !== 'string') return null;
     if (value.color !== undefined && typeof value.color !== 'string') return null;
+    // 步骤 2：校验可选定位对象（页码、EPUB CFI 与 CSS 锚点提示）。
     let locator: ArchiveHighlightItem['locator'];
     if (value.locator !== undefined) {
         if (!isRecord(value.locator)) return null;
@@ -218,6 +226,7 @@ function parseHighlightItem(value: unknown): ArchiveHighlightItem | null {
     };
 }
 
+/** 解析并校验被跳过资源记录的 URL 与原因枚举。 */
 function parseSkippedAsset(value: unknown): ArchiveSkippedAssetRecord | null {
     if (!isRecord(value)) return null;
     if (typeof value.url !== 'string' || typeof value.reason !== 'string') return null;
@@ -227,6 +236,7 @@ function parseSkippedAsset(value: unknown): ArchiveSkippedAssetRecord | null {
 
 /** 严格解析并校验双语归档清单 JSON；版本不匹配或字段非法时返回 null。 */
 export function parseArchiveManifestJson(rawJson: string): BilingualArchiveManifestV1 | null {
+    // 步骤 1：解析 JSON 并核验清单版本号、生成器标识、必填标量与统计结构。
     if (typeof rawJson !== 'string' || !rawJson.trim()) return null;
     let parsed: unknown;
     try {
@@ -252,6 +262,7 @@ export function parseArchiveManifestJson(rawJson: string): BilingualArchiveManif
         return null;
     }
 
+    // 步骤 2：逐条严格解析段落、批注与跳过资源列表，并清洗可选来源 URL。
     const segments: ArchiveSegmentRecord[] = [];
     for (const item of parsed.segments) {
         const segment = parseSegmentRecord(item);

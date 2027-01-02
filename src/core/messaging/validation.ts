@@ -12,7 +12,7 @@ export const isNonEmptyString: Validator<string> = (value): value is string => i
 export function isMessageRecord(value: unknown): value is Record<string, unknown> {
     return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
-/** Reject non-record objects at protocol boundaries that use strict Zod schemas. */
+/** 在严格 Zod 协议边界拒绝 Date、Map、Set 与 Promise 等非普通记录对象。 */
 export function isProtocolInputObject(value: unknown): value is Record<string, unknown> {
     if (!isMessageRecord(value) || value instanceof Date || value instanceof Map || value instanceof Set) return false;
     return typeof value.then !== 'function' || typeof value.catch !== 'function';
@@ -26,6 +26,7 @@ export function arrayOf<T>(validator: Validator<T>): Validator<T[]> {
 export function oneOf<const T extends string | number | boolean>(...values: readonly T[]): Validator<T> {
     return (value): value is T => values.some(expected => expected === value);
 }
+/** 按目标类型完整字段表构造运行时对象守卫。 */
 export function shape<T extends object>(fields: {[K in keyof T]-?: Validator<T[K]>}): Validator<T> {
     return (value): value is T => {
         if (!isMessageRecord(value)) return false;
@@ -33,6 +34,7 @@ export function shape<T extends object>(fields: {[K in keyof T]-?: Validator<T[K
         return true;
     };
 }
+/** 执行守卫校验；格式非法时抛出包含消息名称的 TypeError。 */
 export function parseMessage<T>(value: unknown, validator: Validator<T>, name: string): T {
     if (!validator(value)) throw new TypeError(`${name}消息格式无效`);
     return value;

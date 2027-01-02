@@ -14,11 +14,13 @@ const entryTextFields = ['id', 'source', 'target'] as const;
 // 分块产物中本模块可能先于 model.ts 所在块求值；限额必须在调用时读取，不能在模块顶层展开 GLOSSARY_LIMITS。
 const libraryTextLimits = {id: 80, get name() { return GLOSSARY_LIMITS.nameLength * 2; }, sourceLanguage: 40, targetLanguage: 40};
 
+/** 确认数组为未篡改原型的普通数组且长度不超上限。 */
 function plainArray(value: unknown, limit: number): value is unknown[] {
     return Array.isArray(value) && Object.getPrototypeOf(value) === Array.prototype
         && value.length <= limit && !Object.hasOwn(value, 'slice') && !Object.hasOwn(value, 'constructor');
 }
 
+/** 确认值为原型为 Object.prototype 或 null 的普通对象。 */
 function plainRecord(value: unknown): value is Record<string, unknown> {
     if (value === null || typeof value !== 'object') return false;
     const prototype = Object.getPrototypeOf(value);
@@ -31,15 +33,19 @@ function dataField(record: object, key: string | number): unknown {
     return descriptor && 'value' in descriptor ? descriptor.value : unavailable;
 }
 
+/** 读取已冻结且不可配置的数据属性描述符值，防止通过访问器绕过冻结快照缓存。 */
 function isFrozenDataField(record: object, key: string | number): unknown {
     const descriptor = Object.getOwnPropertyDescriptor(record, key);
     return descriptor && 'value' in descriptor && !descriptor.writable && !descriptor.configurable
         ? descriptor.value : unavailable;
 }
 
+/** 严格确认整棵术语库快照均为深度冻结且字段无访问器的普通数据对象。 */
 function isDeeplyFrozenPlainLibraries(libraries: readonly GlossaryLibrary[]): boolean {
+    // 步骤 1：校验顶层数组冻结状态与库数量上限。
     if (!plainArray(libraries, GLOSSARY_LIMITS.libraries)) return false;
     let totalEntries = 0;
+    // 步骤 2：逐库校验元数据、可选 preset、域名数组与全部词条的冻结数据属性。
     for (let libraryIndex = 0; libraryIndex < libraries.length; libraryIndex += 1) {
         const library = isFrozenDataField(libraries, libraryIndex);
         if (!plainRecord(library) || !Object.isFrozen(library)) return false;
@@ -84,9 +90,11 @@ export function createGlossaryRevisionMemoizer(): (
     libraries: readonly GlossaryLibrary[] | undefined,
     enabled: boolean | undefined,
 ) => string {
+    // 步骤 1：初始化单槽标量镜像与缓存版本号。
     let mirror: Primitive[] | null = null;
     let revision = '';
     return (libraries, enabled) => {
+        // 步骤 2：关闭总开关时清空镜像；深度冻结快照优先走共享 WeakMap 快速路径。
         if (!enabled) {
             mirror = null;
             revision = '';
@@ -101,6 +109,7 @@ export function createGlossaryRevisionMemoizer(): (
                 return computed;
             }
         }
+        // 步骤 3：逐字段对比可变普通对象的标量镜像，仅在存在变化时重建摘要与镜像。
         if (!plainArray(libraries, GLOSSARY_LIMITS.libraries)) return buildGlossaryRevision(libraries, enabled);
         let index = 0;
         let next: Primitive[] | null = null;

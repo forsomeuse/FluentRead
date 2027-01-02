@@ -1,357 +1,45 @@
 /**
  * @file src/core/epub/cfi.ts
- * 文件职责：实现零外部依赖的 IDPF EPUB CFI 1.1 纯算法引擎，提供词法状态机解析、规范格式化、序关系比较以及面向章节 DOM 的生成与容错解析回退。
- * 主要内容：支持单点与区间 CFI（含 `/6/<step>[id]!` spine 间接跳转、偶元素/奇文本步进、`:offset` 字符偏移、`;s=a|b` 偏向断言、`[before,after]` 文本断言与 `^` 字符转义）；提供基于 spine 索引与段序号的确定性 CFI 生成、基于结构化 DOM 节点的反向构造与带 ID 断言修复和祖先回退的解析算法。
+ * 文件职责：提供零外部依赖的 IDPF EPUB CFI 1.1 引擎公共入口，涵盖规范格式化、序关系比较以及面向章节 DOM 的生成与容错解析回退。
+ * 主要内容：重新导出 cfiTypes 类型与 cfiParser 解析函数；实现单点/范围 CFI 序列化、阅读序比较、无 DOM spine 段序生成、结构化 DOM 节点反向构造以及支持 ID 断言修复和祖先降级的定位算法。
  * 模块边界：本文件属于 core 纯算法层，不导入浏览器全局对象、WXT、Vue 或任何第三方库；对 DOM 的读写均通过最小结构接口注入，便于在无 DOM 环境中实现 100% 四维单测覆盖。
  */
 
-export const EPUB_CFI_MAX_LENGTH = 1024;
+import {parseEpubCfi} from './cfiParser';
+import {
+    escapeEpubCfiAssertion,
+    type EpubCfiDomNode,
+    type EpubCfiLocation,
+    type EpubCfiPath,
+    type EpubCfiStep,
+    type EpubCfiTerminus,
+    type ResolvedEpubCfiDomTarget,
+} from './cfiTypes';
 
-export interface EpubCfiStep {
-    readonly index: number;
-    readonly id?: string;
-}
+export {
+    EPUB_CFI_MAX_LENGTH,
+    escapeEpubCfiAssertion,
+    type EpubCfiAssertion,
+    type EpubCfiDomNode,
+    type EpubCfiLocation,
+    type EpubCfiPath,
+    type EpubCfiStep,
+    type EpubCfiTerminus,
+    type ResolvedEpubCfiDomTarget,
+} from './cfiTypes';
+export {isValidEpubCfi, parseEpubCfi} from './cfiParser';
 
-export interface EpubCfiAssertion {
-    readonly before?: string;
-    readonly after?: string;
-}
-
-export interface EpubCfiTerminus {
-    readonly offset?: number;
-    readonly side?: 'a' | 'b';
-    readonly assertion?: EpubCfiAssertion;
-}
-
-export interface EpubCfiPath {
-    readonly spineIndex: number;
-    readonly spineIdRef?: string;
-    readonly steps: readonly EpubCfiStep[];
-    readonly terminus?: EpubCfiTerminus;
-}
-
-export interface EpubCfiLocation {
-    readonly raw: string;
-    readonly start: EpubCfiPath;
-    readonly end?: EpubCfiPath;
-}
-
-/** 面向纯算法与真实 DOM 共用的最小节点接口（nodeType: 1=Element, 3=Text）。 */
-export interface EpubCfiDomNode {
-    readonly nodeType: number;
-    readonly id?: string;
-    readonly parentNode: EpubCfiDomNode | null;
-    readonly childNodes: ArrayLike<EpubCfiDomNode>;
-    readonly nodeValue?: string | null;
-}
-
-export interface ResolvedEpubCfiDomTarget {
-    readonly node: EpubCfiDomNode;
-    readonly offset: number;
-    readonly fallback: boolean;
-}
-
-const SPECIAL_ASSERTION_CHARS = /([\^[\](),;=])/gu;
-
-/** 按 IDPF EPUB CFI 1.1 规则转义断言内的保留字符。 */
-export function escapeEpubCfiAssertion(value: string): string {
-    return value.replace(SPECIAL_ASSERTION_CHARS, '^$1');
-}
-
-interface ParsedLocalPath {
-    readonly steps: EpubCfiStep[];
-    readonly terminus?: EpubCfiTerminus;
-}
-
-interface BracketContent {
-    readonly raw: string;
-    readonly nextPos: number;
-}
-
-function readBracketGroup(source: string, start: number): BracketContent {
-    let pos = start + 1;
-    let raw = '';
-    for (;;) {
-        const ch = source[pos]!;
-        if (ch === '^') {
-            raw += '^' + source[pos + 1]!;
-            pos += 2;
-            continue;
-        }
-        if (ch === ']') {
-            return {raw, nextPos: pos + 1};
-        }
-        raw += ch;
-        pos += 1;
-    }
-}
-
-function unescapeAssertionPart(escaped: string): string {
-    let output = '';
-    for (let i = 0; i < escaped.length; i += 1) {
-        if (escaped[i] === '^') {
-            i += 1;
-            output += escaped[i]!;
-        } else {
-            output += escaped[i]!;
-        }
-    }
-    return output;
-}
-
-function splitUnescaped(raw: string, delimiter: string): string[] {
-    const parts: string[] = [];
-    let current = '';
-    for (let i = 0; i < raw.length; i += 1) {
-        const ch = raw[i]!;
-        if (ch === '^') {
-            current += '^' + raw[i + 1]!;
-            i += 1;
-            continue;
-        }
-        if (ch === delimiter) {
-            parts.push(current);
-            current = '';
-            continue;
-        }
-        current += ch;
-    }
-    parts.push(current);
-    return parts;
-}
-
-function parseTerminusAssertion(raw: string): {side?: 'a' | 'b'; assertion?: EpubCfiAssertion} | null {
-    if (!raw) return null;
-    const semiParts = splitUnescaped(raw, ';');
-    const textPart = semiParts[0]!;
-    let side: 'a' | 'b' | undefined;
-    for (let i = 1; i < semiParts.length; i += 1) {
-        const param = semiParts[i]!;
-        if (param === 's=a') side = 'a';
-        else if (param === 's=b') side = 'b';
-        else return null;
-    }
-    let assertion: EpubCfiAssertion | undefined;
-    if (textPart.length > 0) {
-        const commaParts = splitUnescaped(textPart, ',');
-        if (commaParts.length > 2) return null;
-        const before = commaParts[0] ? unescapeAssertionPart(commaParts[0]) : undefined;
-        const after = commaParts[1] ? unescapeAssertionPart(commaParts[1]) : undefined;
-        if (before !== undefined || after !== undefined) {
-            assertion = {
-                ...(before !== undefined ? {before} : {}),
-                ...(after !== undefined ? {after} : {}),
-            };
-        }
-    }
-    if (side === undefined && assertion === undefined) return null;
-    return {
-        ...(side !== undefined ? {side} : {}),
-        ...(assertion !== undefined ? {assertion} : {}),
-    };
-}
-
-function readNonNegativeInt(source: string, start: number): {value: number; nextPos: number} | null {
-    let pos = start;
-    while (pos < source.length && source[pos]! >= '0' && source[pos]! <= '9') pos += 1;
-    if (pos === start) return null;
-    const digits = source.slice(start, pos);
-    if (digits.length > 1 && digits[0] === '0') return null;
-    const value = Number(digits);
-    if (!Number.isSafeInteger(value)) return null;
-    return {value, nextPos: pos};
-}
-
-function parseLocalPath(source: string, allowEmptySteps: boolean): ParsedLocalPath | null {
-    let pos = 0;
-    const steps: EpubCfiStep[] = [];
-    while (pos < source.length && source[pos] === '/') {
-        pos += 1;
-        const parsedIndex = readNonNegativeInt(source, pos);
-        if (!parsedIndex || parsedIndex.value < 1) return null;
-        pos = parsedIndex.nextPos;
-        let id: string | undefined;
-        if (source[pos] === '[') {
-            // 如果接下来紧跟末尾或断言属于文本偏移后的参数，仅元素步（偶数）允许 ID 断言。
-            if (parsedIndex.value % 2 !== 0) return null;
-            const group = readBracketGroup(source, pos);
-            if (group.raw.length === 0) return null;
-            id = unescapeAssertionPart(group.raw);
-            pos = group.nextPos;
-        }
-        steps.push(id !== undefined ? {index: parsedIndex.value, id} : {index: parsedIndex.value});
-    }
-    if (!allowEmptySteps && steps.length === 0) return null;
-
-    let offset: number | undefined;
-    if (source[pos] === ':') {
-        pos += 1;
-        const parsedOffset = readNonNegativeInt(source, pos);
-        if (!parsedOffset) return null;
-        offset = parsedOffset.value;
-        pos = parsedOffset.nextPos;
-    }
-
-    let side: 'a' | 'b' | undefined;
-    let assertion: EpubCfiAssertion | undefined;
-    if (source[pos] === '[') {
-        const group = readBracketGroup(source, pos);
-        const parsed = parseTerminusAssertion(group.raw);
-        if (!parsed) return null;
-        side = parsed.side;
-        assertion = parsed.assertion;
-        pos = group.nextPos;
-    }
-
-    if (pos !== source.length) return null;
-    const terminus: EpubCfiTerminus | undefined = offset !== undefined || side !== undefined || assertion !== undefined
-        ? {
-            ...(offset !== undefined ? {offset} : {}),
-            ...(side !== undefined ? {side} : {}),
-            ...(assertion !== undefined ? {assertion} : {}),
-        }
-        : undefined;
-    return terminus ? {steps, terminus} : {steps};
-}
-
-function splitTopLevelCommas(body: string): string[] | null {
-    const parts: string[] = [];
-    let current = '';
-    let inBracket = false;
-    for (let i = 0; i < body.length; i += 1) {
-        const ch = body[i]!;
-        if (ch === '^') {
-            if (i + 1 >= body.length) return null;
-            current += '^' + body[i + 1]!;
-            i += 1;
-            continue;
-        }
-        if (ch === '[') {
-            inBracket = true;
-            current += ch;
-            continue;
-        }
-        if (ch === ']') {
-            inBracket = false;
-            current += ch;
-            continue;
-        }
-        if (ch === ',' && !inBracket) {
-            parts.push(current);
-            current = '';
-            continue;
-        }
-        current += ch;
-    }
-    if (inBracket) return null;
-    parts.push(current);
-    return parts;
-}
-
-function findTopLevelBang(prefix: string): number {
-    let inBracket = false;
-    for (let i = 0; i < prefix.length; i += 1) {
-        const ch = prefix[i]!;
-        if (ch === '^') {
-            i += 1;
-            continue;
-        }
-        if (ch === '[') {
-            inBracket = true;
-            continue;
-        }
-        if (ch === ']') {
-            inBracket = false;
-            continue;
-        }
-        if (ch === '!' && !inBracket) return i;
-    }
-    return -1;
-}
-
-function parseSpinePrefix(prefix: string): {spineIndex: number; spineIdRef?: string; rest: string} | null {
-    const bang = findTopLevelBang(prefix);
-    if (bang < 0) return null;
-    const spinePart = prefix.slice(0, bang);
-    const rest = prefix.slice(bang + 1);
-    const parsedSpine = parseLocalPath(spinePart, false);
-    if (!parsedSpine || parsedSpine.terminus !== undefined || parsedSpine.steps.length !== 2) return null;
-    const [spineContainer, spineItem] = parsedSpine.steps;
-    if (spineContainer!.index !== 6 || spineItem!.index < 2 || spineItem!.index % 2 !== 0) return null;
-    return {
-        spineIndex: spineItem!.index / 2 - 1,
-        ...(spineItem!.id !== undefined ? {spineIdRef: spineItem!.id} : {}),
-        rest,
-    };
-}
-
-/** 解析规范 EPUB CFI 1.1 字符串（支持单点与 `,start,end` 范围）；格式非法或超长时返回 null。 */
-export function parseEpubCfi(raw: string): EpubCfiLocation | null {
-    if (typeof raw !== 'string') return null;
-    const trimmed = raw.trim();
-    if (!trimmed || trimmed.length > EPUB_CFI_MAX_LENGTH) return null;
-    if (!trimmed.startsWith('epubcfi(') || !trimmed.endsWith(')')) return null;
-    const body = trimmed.slice(8, -1);
-    if (!body) return null;
-
-    const rangeParts = splitTopLevelCommas(body);
-    if (!rangeParts || (rangeParts.length !== 1 && rangeParts.length !== 3)) return null;
-
-    const spine = parseSpinePrefix(rangeParts[0]!);
-    if (!spine) return null;
-
-    if (rangeParts.length === 1) {
-        const local = parseLocalPath(spine.rest, false);
-        if (!local) return null;
-        return {
-            raw: trimmed,
-            start: {
-                spineIndex: spine.spineIndex,
-                ...(spine.spineIdRef !== undefined ? {spineIdRef: spine.spineIdRef} : {}),
-                steps: local.steps,
-                ...(local.terminus !== undefined ? {terminus: local.terminus} : {}),
-            },
-        };
-    }
-
-    const parent = parseLocalPath(spine.rest, true);
-    if (!parent || parent.terminus !== undefined) return null;
-    const startSuffix = parseLocalPath(rangeParts[1]!, true);
-    const endSuffix = parseLocalPath(rangeParts[2]!, true);
-    if (!startSuffix || !endSuffix) return null;
-    const startSteps = [...parent.steps, ...startSuffix.steps];
-    const endSteps = [...parent.steps, ...endSuffix.steps];
-    if (startSteps.length === 0 || endSteps.length === 0) return null;
-
-    return {
-        raw: trimmed,
-        start: {
-            spineIndex: spine.spineIndex,
-            ...(spine.spineIdRef !== undefined ? {spineIdRef: spine.spineIdRef} : {}),
-            steps: startSteps,
-            ...(startSuffix.terminus !== undefined ? {terminus: startSuffix.terminus} : {}),
-        },
-        end: {
-            spineIndex: spine.spineIndex,
-            ...(spine.spineIdRef !== undefined ? {spineIdRef: spine.spineIdRef} : {}),
-            steps: endSteps,
-            ...(endSuffix.terminus !== undefined ? {terminus: endSuffix.terminus} : {}),
-        },
-    };
-}
-
-/** 快速校验未知值是否为合法且在长度上限内的 EPUB CFI 字符串。 */
-export function isValidEpubCfi(value: unknown): value is string {
-    return typeof value === 'string' && parseEpubCfi(value) !== null;
-}
-
+/** 将单个路径步进序列化为 `/index` 或 `/index[id]`。 */
 function formatStep(step: EpubCfiStep): string {
     return step.id !== undefined ? `/${step.index}[${escapeEpubCfiAssertion(step.id)}]` : `/${step.index}`;
 }
 
+/** 序列化终结点偏移、文本上下文断言与偏向参数。 */
 function formatTerminus(terminus: EpubCfiTerminus | undefined): string {
     if (!terminus) return '';
+    // 步骤 1：拼接可选字符偏移。
     let result = terminus.offset !== undefined ? `:${terminus.offset}` : '';
+    // 步骤 2：存在文本断言或偏向参数时按规范转义后包裹在方括号中。
     const hasBefore = terminus.assertion?.before !== undefined;
     const hasAfter = terminus.assertion?.after !== undefined;
     const hasText = hasBefore || hasAfter;
@@ -368,6 +56,7 @@ function formatTerminus(terminus: EpubCfiTerminus | undefined): string {
 
 /** 将结构化单点或范围路径序列化为规范 `epubcfi(...)` 字符串。 */
 export function formatEpubCfi(location: {readonly start: EpubCfiPath; readonly end?: EpubCfiPath}): string {
+    // 步骤 1：生成 spine 间接跳转前缀。
     const {start, end} = location;
     const spineStep = (start.spineIndex + 1) * 2;
     const spinePart = `/6/${spineStep}${start.spineIdRef !== undefined ? `[${escapeEpubCfiAssertion(start.spineIdRef)}]` : ''}!`;
@@ -375,6 +64,7 @@ export function formatEpubCfi(location: {readonly start: EpubCfiPath; readonly e
         const steps = start.steps.map(formatStep).join('');
         return `epubcfi(${spinePart}${steps}${formatTerminus(start.terminus)})`;
     }
+    // 步骤 2：提取起止路径的公共前缀，输出规范范围格式。
     let common = 0;
     const maxCommon = Math.min(start.steps.length, end.steps.length);
     while (common < maxCommon
@@ -398,8 +88,10 @@ export function buildEpubCfiFromSpineSegment(
         readonly charOffset?: number;
     },
 ): string {
+    // 步骤 1：归一化 spine 索引与段序号为非负整数。
     const safeSpine = Number.isInteger(spineIndex) && spineIndex >= 0 ? spineIndex : 0;
     const safeSegment = Number.isInteger(segmentIndexInChapter) && segmentIndexInChapter >= 0 ? segmentIndexInChapter : 0;
+    // 步骤 2：构造 body 步进、段落元素步进与可选字符偏移。
     const steps: EpubCfiStep[] = [
         {index: 4},
         options?.elementId ? {index: (safeSegment + 1) * 2, id: options.elementId} : {index: (safeSegment + 1) * 2},
@@ -416,7 +108,9 @@ export function buildEpubCfiFromSpineSegment(
     });
 }
 
+/** 按 spine、步进索引、字符偏移与偏向断言顺序比较两条 CFI 路径。 */
 function comparePaths(left: EpubCfiPath, right: EpubCfiPath): -1 | 0 | 1 {
+    // 步骤 1：先比较 spine 顺序，再逐层比较路径步进。
     if (left.spineIndex !== right.spineIndex) return left.spineIndex < right.spineIndex ? -1 : 1;
     const minLen = Math.min(left.steps.length, right.steps.length);
     for (let i = 0; i < minLen; i += 1) {
@@ -425,6 +119,7 @@ function comparePaths(left: EpubCfiPath, right: EpubCfiPath): -1 | 0 | 1 {
         if (a !== b) return a < b ? -1 : 1;
     }
     if (left.steps.length !== right.steps.length) return left.steps.length < right.steps.length ? -1 : 1;
+    // 步骤 2：步进完全相同时比较字符偏移与偏向（b < 无偏向 < a）。
     const leftOffset = left.terminus?.offset ?? 0;
     const rightOffset = right.terminus?.offset ?? 0;
     if (leftOffset !== rightOffset) return leftOffset < rightOffset ? -1 : 1;
@@ -435,23 +130,27 @@ function comparePaths(left: EpubCfiPath, right: EpubCfiPath): -1 | 0 | 1 {
     return 0;
 }
 
+/** 将字符串或已解析对象归一化为 EpubCfiLocation。 */
 function asLocation(value: string | EpubCfiLocation): EpubCfiLocation | null {
     return typeof value === 'string' ? parseEpubCfi(value) : value;
 }
 
 /** 按文档阅读序比较两个 EPUB CFI；任意输入非法时返回 null。 */
 export function compareEpubCfi(left: string | EpubCfiLocation, right: string | EpubCfiLocation): -1 | 0 | 1 | null {
+    // 步骤 1：解析两端输入并先比较起点路径。
     const a = asLocation(left);
     const b = asLocation(right);
     if (!a || !b) return null;
     const startCmp = comparePaths(a.start, b.start);
     if (startCmp !== 0) return startCmp;
+    // 步骤 2：起点相同时，单点排在范围之前，双范围继续比较终点路径。
     if (!a.end && !b.end) return 0;
     if (!a.end) return -1;
     if (!b.end) return 1;
     return comparePaths(a.end, b.end);
 }
 
+/** 收集节点下的直接子元素（忽略文本与注释节点）。 */
 function elementChildrenOf(node: EpubCfiDomNode): EpubCfiDomNode[] {
     const list: EpubCfiDomNode[] = [];
     for (let i = 0; i < node.childNodes.length; i += 1) {
@@ -463,6 +162,7 @@ function elementChildrenOf(node: EpubCfiDomNode): EpubCfiDomNode[] {
 
 /** 依照 CFI 1.1 规范将父节点下的连续文本节点归并为逻辑文本块（奇数步 1, 3, 5...）。 */
 function textChunksOf(parent: EpubCfiDomNode): Array<{readonly step: number; readonly nodes: EpubCfiDomNode[]}> {
+    // 步骤 1：初始化块集合与 flush 闭包。
     const chunks: Array<{readonly step: number; readonly nodes: EpubCfiDomNode[]}> = [];
     let elementCount = 0;
     let currentNodes: EpubCfiDomNode[] = [];
@@ -472,6 +172,7 @@ function textChunksOf(parent: EpubCfiDomNode): Array<{readonly step: number; rea
             currentNodes = [];
         }
     };
+    // 步骤 2：按子节点顺序聚合同区间连续文本节点，遇到元素节点时切分并递增偶数步计数。
     for (let i = 0; i < parent.childNodes.length; i += 1) {
         const child = parent.childNodes[i]!;
         if (child.nodeType === 1) {
@@ -493,6 +194,7 @@ export function buildEpubCfiFromDomNode(
     charOffset?: number,
     spineIdRef?: string,
 ): string | null {
+    // 步骤 1：校验 spine 索引并处理目标为文本节点时的逻辑文本块偏移合并。
     if (!Number.isInteger(spineIndex) || spineIndex < 0) return null;
     const steps: EpubCfiStep[] = [];
     let current: EpubCfiDomNode | null = targetNode;
@@ -522,6 +224,7 @@ export function buildEpubCfiFromDomNode(
         current = parent;
     }
 
+    // 步骤 2：沿父链向上回溯至 rootElement，记录每一层元素步进及可选 ID 断言。
     while (current !== rootElement) {
         const parent: EpubCfiDomNode | null = current.parentNode;
         if (!parent) return null;
@@ -533,6 +236,7 @@ export function buildEpubCfiFromDomNode(
         current = parent;
     }
 
+    // 步骤 3：反转为自顶向下顺序并格式化输出。
     steps.reverse();
     if (steps.length === 0) steps.push({index: 4});
 
@@ -546,6 +250,7 @@ export function buildEpubCfiFromDomNode(
     });
 }
 
+/** 在抽象 DOM 子树中按元素 ID 深度优先查找匹配节点。 */
 function findElementById(root: EpubCfiDomNode, id: string): EpubCfiDomNode | null {
     if (root.nodeType === 1 && root.id === id) return root;
     for (let i = 0; i < root.childNodes.length; i += 1) {
@@ -563,12 +268,14 @@ export function resolveEpubCfiInDom(
     cfi: string | EpubCfiLocation,
     rootElement: EpubCfiDomNode,
 ): ResolvedEpubCfiDomTarget | null {
+    // 步骤 1：解析输入 CFI 并从章节根节点开始逐级匹配。
     const location = asLocation(cfi);
     if (!location) return null;
     const {steps, terminus} = location.start;
     let current: EpubCfiDomNode = rootElement;
     let fallback = false;
 
+    // 步骤 2：偶数步按序号与 ID 断言定位元素（失败时尝试 ID 修复或最近祖先回退）。
     for (let i = 0; i < steps.length; i += 1) {
         const step = steps[i]!;
         if (step.index % 2 === 0) {
@@ -596,7 +303,7 @@ export function resolveEpubCfiInDom(
             return {node: current, offset: 0, fallback: true};
         }
 
-        // 奇数步：定位逻辑文本块及字符偏移。
+        // 步骤 3：奇数步定位逻辑文本块，并在跨节点合并后按偏移落位或钳制到块尾。
         const chunks = textChunksOf(current);
         const chunk = chunks.find(entry => entry.step === step.index);
         if (!chunk) {

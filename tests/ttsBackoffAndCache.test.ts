@@ -288,6 +288,30 @@ describe('TTS bounded LRU audio cache and in-flight coalescing', () => {
         await expect(solo).rejects.toMatchObject({name: 'AbortError'});
         expect(soloSignal?.aborted).toBe(true);
 
+        // Regression: after the last waiter cancels while the previous producer is still pending,
+        // a new request for the same key must start a fresh synthesis instead of coalescing onto the aborted task.
+        let abortedPendingReject!: (error: unknown) => void;
+        const raceController = new AbortController();
+        const raceAborted = cache.getOrSynthesize('k-race', () => new Promise<TtsCachedAudioPayload>((_resolve, reject) => {
+            abortedPendingReject = reject;
+        }), raceController.signal);
+        raceController.abort();
+        await expect(raceAborted).rejects.toMatchObject({name: 'AbortError'});
+        const freshPayload = makePayload(5, 'fresh');
+        const raceFresh = cache.getOrSynthesize('k-race', async () => freshPayload);
+        abortedPendingReject(Object.assign(new Error('stale abort'), {name: 'AbortError'}));
+        await expect(raceFresh).resolves.toEqual({payload: freshPayload, cached: false});
+
+        // Aborting after clear() already detached the key must not disturb the newer entry under the same key.
+        const staleAbortController = new AbortController();
+        const staleAfterClear = cache.getOrSynthesize('k-clear-race', () => new Promise<TtsCachedAudioPayload>(() => undefined), staleAbortController.signal);
+        cache.clear();
+        const replacement = makePayload(3, 'replacement');
+        const replacementTask = cache.getOrSynthesize('k-clear-race', async () => replacement);
+        staleAbortController.abort();
+        await expect(staleAfterClear).rejects.toMatchObject({name: 'AbortError'});
+        await expect(replacementTask).resolves.toEqual({payload: replacement, cached: false});
+
         // Producer failure (async, sync, and with caller AbortSignal) rejects waiter and does not cache.
         await expect(cache.getOrSynthesize('k3', async () => { throw new Error('boom'); })).rejects.toThrow('boom');
         await expect(cache.getOrSynthesize('k3-sync', () => { throw new Error('sync boom'); })).rejects.toThrow('sync boom');

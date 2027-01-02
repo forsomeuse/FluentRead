@@ -33,11 +33,13 @@ const NUMBERED_ENTRY_PREFIX = /^\s*(?:\[(\d{1,4})\]|(\d{1,4})\.)\s+(.+)$/su;
 const YEAR_PATTERN = /\b((?:19|20)\d{2}[a-z]?)\b/u;
 const MAX_EXPANDED_RANGE = 20;
 
+/** 判断文本是否为 References/Bibliography/参考文献等文献分节标题。 */
 export function isReferencesHeading(text: string): boolean {
     const trimmed = text.trim();
     return trimmed.length > 0 && trimmed.length <= 64 && REFERENCES_HEADING_PATTERN.test(trimmed);
 }
 
+/** 将作者姓氏与出版年份归一化为去变音符号的小写引用键。 */
 export function normalizeAuthorYearKey(surname: string, year: string): string {
     const cleanSurname = surname
         .normalize('NFKD')
@@ -48,12 +50,15 @@ export function normalizeAuthorYearKey(surname: string, year: string): string {
     return cleanSurname && cleanYear ? `${cleanSurname}:${cleanYear}` : '';
 }
 
+/** 压缩多余空白并按字符上限截断参考文献原文。 */
 function clampReferenceText(text: string, maxChars: number): string {
     const compact = text.replace(/\s+/gu, ' ').trim();
     return compact.length <= maxChars ? compact : `${compact.slice(0, Math.max(1, maxChars - 1)).trimEnd()}…`;
 }
 
+/** 从单条参考文献正文中提取作者、出版年份、标题及作者年份索引键。 */
 function parseReferenceMetadata(body: string): {authors?: string; year?: string; title?: string; authorYearKeys: string[]} {
+    // 步骤 1：查找出版年份并据此切分作者与标题候选区间。
     const yearMatch = YEAR_PATTERN.exec(body);
     const year = yearMatch?.[1];
     let authors: string | undefined;
@@ -67,6 +72,7 @@ function parseReferenceMetadata(body: string): {authors?: string; year?: string;
         const sentenceTitle = quotedTitle ?? afterYear.split(/(?<=[.!?])\s+/u)[0]?.replace(/\.$/u, '').trim();
         if (sentenceTitle && sentenceTitle.length >= 4 && sentenceTitle.length <= 260) title = sentenceTitle;
     } else {
+        // 步骤 2：缺少年份时按句号分隔回退提取作者与标题段。
         const parts = body.split(/\.\s+/u).map(part => part.trim()).filter(Boolean);
         if (parts.length >= 2) {
             authors = parts[0].slice(0, 240);
@@ -74,6 +80,7 @@ function parseReferenceMetadata(body: string): {authors?: string; year?: string;
         }
     }
 
+    // 步骤 3：生成标准化的第一作者姓氏+年份匹配键。
     const authorYearKeys: string[] = [];
     if (year && authors) {
         const firstSurname = extractFirstAuthorSurname(authors);
@@ -84,11 +91,14 @@ function parseReferenceMetadata(body: string): {authors?: string; year?: string;
     return {authors, year, title, authorYearKeys};
 }
 
+/** 从作者列表中提取第一作者姓氏（兼容 "Surname, A." 与 "First Surname"）。 */
 function extractFirstAuthorSurname(authors: string): string {
+    // 步骤 1：剥离前导编号并截取第一位作者片段。
     const clean = authors.replace(/^\s*(?:\[\d+\]|\d+\.)\s*/u, '').trim();
     const firstChunk = clean.split(/(?:,\s*and\s+|\s+and\s+|\s*&\s*|;)/iu)[0]!.trim();
     if (!firstChunk) return '';
-    // "Vaswani, A." 格式逗号前是姓；"Ashish Vaswani" 格式末词是姓。
+
+    // 步骤 2：按逗号与缩写首字母格式判定姓氏所在位置。
     const commaParts = firstChunk.split(',').map(part => part.trim()).filter(Boolean);
     if (commaParts.length >= 2 && /^[A-Z]\.?$/u.test(commaParts[1].split(/\s+/u)[0])) {
         return commaParts[0].split(/\s+/u).at(-1)!;
@@ -103,15 +113,15 @@ export function parseBibliographyBlock(
     anchor: PaperAnchor,
     maxReferenceChars = 1200,
 ): ParsedBibliographyItem[] {
+    // 步骤 1：过滤过短文本块并按 `[n]` 或 `n.` 编号边界拆分条目。
     const trimmed = text.trim();
     if (!trimmed || trimmed.length < 12) return [];
-
-    // 若单个块内包含多条 `[n]` 文献，按 `[n]` 起点安全切分。
     const multiNumbered = trimmed.split(/(?=(?:^|\n)\s*\[\d{1,4}\]\s+)/u).map(part => part.trim()).filter(Boolean);
     const chunks = multiNumbered.length > 1
         ? multiNumbered
         : trimmed.split(/\n(?=\s*\d{1,4}\.\s+[A-Z\p{Script=Han}])/u).map(part => part.trim()).filter(Boolean);
 
+    // 步骤 2：逐条解析编号式或作者年份式参考文献元数据。
     const items: ParsedBibliographyItem[] = [];
     for (const chunk of chunks) {
         const rawReference = clampReferenceText(chunk, maxReferenceChars);
@@ -155,9 +165,11 @@ export function parseBibliographyBlock(
     return items;
 }
 
+/** 将 `[1, 3-5]` 形式的引用编号字符串展开为有界去重整数数组。 */
 function expandNumericList(inside: string): number[] {
     const numbers: number[] = [];
     const seen = new Set<number>();
+    // 步骤 1：逐段识别区间写法或单个正整数并按上限展开去重。
     for (const part of inside.split(/\s*[,;]\s*/u)) {
         const range = /^(\d{1,4})\s*[–—-]\s*(\d{1,4})$/u.exec(part.trim());
         if (range) {
@@ -188,6 +200,7 @@ export function extractInlineCitations(text: string): InlineCitationMatch[] {
     const overlapsOccupied = (start: number, end: number) =>
         occupied.some(span => start < span.end && end > span.start);
 
+    // 步骤 1：抽取方括号数字引用并占用字符区间。
     for (const match of text.matchAll(NUMERIC_CITATION_PATTERN)) {
         const numericKeys = expandNumericList(match[1]);
         if (!numericKeys.length) continue;
@@ -197,6 +210,7 @@ export function extractInlineCitations(text: string): InlineCitationMatch[] {
         matches.push({label: match[0], start, end, numericKeys, authorYearKeys: []});
     }
 
+    // 步骤 2：抽取圆括号内的单条或分号分隔作者年份引用。
     for (const match of text.matchAll(AUTHOR_YEAR_PAREN_PATTERN)) {
         const start = match.index;
         const end = start + match[0].length;
@@ -210,6 +224,7 @@ export function extractInlineCitations(text: string): InlineCitationMatch[] {
         matches.push({label: match[0], start, end, numericKeys: [], authorYearKeys: keys});
     }
 
+    // 步骤 3：抽取句内非重叠的作者年份引用并按起始偏移排序返回。
     for (const match of text.matchAll(AUTHOR_YEAR_INLINE_PATTERN)) {
         const start = match.index;
         const end = start + match[0].length;
@@ -228,9 +243,11 @@ export function matchLinkToBibliography(
     link: PaperLinkInput,
     citations: readonly PaperCitationEntry[],
 ): PaperCitationEntry | undefined {
+    // 步骤 1：筛选落点页码一致的参考文献条目。
     const samePage = citations.filter(entry => entry.targetAnchor?.pageNumber === link.targetPageNumber);
     if (!samePage.length) return undefined;
 
+    // 步骤 2：若链接文本携带明确引用标记，优先按编号或作者年份精确命中。
     if (link.label) {
         const inline = extractInlineCitations(link.label);
         for (const hit of inline) {
@@ -241,8 +258,8 @@ export function matchLinkToBibliography(
         }
     }
 
+    // 步骤 3：缺失有效纵坐标时返回同页首项，否则按垂直距离阈值挑选最近条目。
     if (link.targetNormY === undefined || !Number.isFinite(link.targetNormY)) return samePage[0];
-
     let best: PaperCitationEntry | undefined;
     let bestDistance = Infinity;
     for (const entry of samePage) {

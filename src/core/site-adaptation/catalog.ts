@@ -11,6 +11,7 @@ import {HostnameSuffixIndex, type IndexedSiteRuleEntry} from './hostIndex';
 import type {TranslationSiteAdapter} from '@/src/core/translation/types';
 import type {SiteRulePack} from './types';
 
+/** 递归冻结内置站点规则包及其全部嵌套对象与数组，保证缓存安全。 */
 function deepFreeze(value: unknown): void {
     if (typeof value !== 'object' || value === null) return;
     for (const key of Object.keys(value)) {

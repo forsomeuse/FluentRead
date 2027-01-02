@@ -34,13 +34,16 @@ const NON_TYPING_CUSTOM_ROLES = new Set([
 // 这些标签天生可聚焦；焦点停在它们上面不代表用户正在输入文字（文本型 INPUT 已由 isTypingTarget 先行拦下）。
 const NATIVE_FOCUSABLE_TAGS = ['A', 'AREA', 'AUDIO', 'BUTTON', 'DETAILS', 'EMBED', 'IFRAME', 'INPUT', 'LABEL', 'OBJECT', 'SUMMARY', 'VIDEO'];
 
+/** 判断目标元素是否为文本输入型控件、contenteditable 区域或 ARIA 输入角色。 */
 function isTypingTarget(target: EventTarget | null): boolean {
+    // 步骤 1：过滤非元素对象并排除按钮、滑块、勾选框等非文本 input。
     const element = target as Element | null;
     if (!element || typeof (element as Element).getAttribute !== 'function') return false;
     if (element.tagName === 'INPUT') {
         const inputType = (element.getAttribute('type') ?? '').trim().toLowerCase();
         return !NON_TYPING_INPUT_TYPES.has(inputType);
     }
+    // 步骤 2：匹配原生文本表单、可编辑容器及 ARIA 文本输入角色。
     if (['TEXTAREA', 'SELECT', 'OPTION'].includes(element.tagName)) return true;
     if ((element as HTMLElement).isContentEditable) return true;
     if (element.closest('[contenteditable="true"], [contenteditable="plaintext-only"], [contenteditable=""]')) return true;
@@ -73,8 +76,10 @@ export function deepActiveElement(pageDocument: Document, options?: DeepActiveEl
 
 /** 焦点停在无法读取的封闭 ShadowRoot 宿主或无明确非输入角色的自定义元素上时，保守当作输入场景放行按键。 */
 function isOpaqueFocusHost(element: Element): boolean {
+    // 步骤 1：排除文档根节点及可直接穿透的开放 ShadowRoot 宿主。
     if (['BODY', 'HTML'].includes(element.tagName)) return false;
     if (element.shadowRoot) return false;
+    // 步骤 2：自定义元素无明确非输入角色时保守视为输入宿主；普通元素按 tabindex 与原生可聚焦标签判定。
     if (element.tagName.includes('-')) {
         const role = element.getAttribute('role');
         return !(typeof role === 'string' && NON_TYPING_CUSTOM_ROLES.has(role.trim().toLowerCase()));
@@ -104,21 +109,27 @@ export function isTypingKeystroke(event: KeyboardEvent, pageDocument: Document =
 const EDITABLE_POINTER_SELECTOR =
     'input:not([type="button"]):not([type="checkbox"]):not([type="color"]):not([type="file"]):not([type="hidden"]):not([type="image"]):not([type="radio"]):not([type="range"]):not([type="reset"]):not([type="submit"]), textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"], [role="searchbox"], [role="combobox"], [role="spinbutton"]';
 
+/** 判断指针事件路径或选区端点节点是否位于可编辑目标内。 */
 function isEditableSelectionTarget(target: EventTarget | null): boolean {
+    // 步骤 1：从事件目标或文本节点父元素解析待检查的元素节点。
     if (!target || typeof target !== 'object') return false;
     const element = ('tagName' in target || 'isContentEditable' in target || 'closest' in target)
         ? target as Element
         : ('parentElement' in target ? (target as Node).parentElement : null);
     if (!element) return false;
+    // 步骤 2：综合 contenteditable、输入控件判定与祖先可编辑选择器检查。
     return Boolean((element as HTMLElement).isContentEditable)
         || isTypingTarget(element)
         || Boolean(typeof element.closest === 'function' && element.closest(EDITABLE_POINTER_SELECTOR));
 }
 
+/** 安全提取 Selection 的首个 Range；Selection 变化或异常时返回 null。 */
 function readSelectionRange(selection: Pick<Selection, 'rangeCount' | 'getRangeAt'> | Range | null | undefined): Range | null {
+    // 步骤 1：兼容直接传入 Range 或空选区情况。
     if (!selection) return null;
     if ('startContainer' in selection) return selection;
     if (selection.rangeCount <= 0) return null;
+    // 步骤 2：防御性地读取首个 Range，避免并发选区变动抛出 IndexSizeError。
     try {
         return selection.getRangeAt(0);
     } catch {
@@ -131,8 +142,10 @@ export function isEditablePointerTarget(
     event: Event,
     selection?: Pick<Selection, 'rangeCount' | 'getRangeAt'> | Range | null,
 ): boolean {
+    // 步骤 1：优先检查事件 composedPath 是否命中可编辑节点。
     const path = typeof event.composedPath === 'function' ? event.composedPath() : [event.target];
     if (path.some(isEditableSelectionTarget)) return true;
+    // 步骤 2：回退检查当前选区公共祖先与起止容器是否位于可编辑区域。
     const range = readSelectionRange(selection);
     if (!range) return false;
     return isEditableSelectionTarget(range.commonAncestorContainer)

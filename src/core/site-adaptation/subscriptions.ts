@@ -1,117 +1,53 @@
 /**
  * @file src/core/site-adaptation/subscriptions.ts
- * 文件职责：实现多源社区与官方站点规则订阅的纯领域注册表、严格校验、单源独立回滚与确定性分层合并引擎。
- * 主要内容：提供 HTTPS 公网订阅地址校验、`validateSiteRulePack` 分层规则校验、按源版本号/ETag/SHA-256 校验提交、单源失败隔离与回滚，以及 `user > official > community` 确定性合并（高层规则的 `+`/`-` 选择器前缀作为差分补丁叠加在低层规则之上）。
+ * 文件职责：实现多源社区与官方站点规则订阅的纯领域注册表、严格校验与单源独立回滚。
+ * 主要内容：提供 HTTPS 公网订阅地址校验、`validateSiteRulePack` 分层规则校验、按源版本号/ETag/SHA-256 与 ECDSA P-256 签名校验提交、单源失败隔离与回滚，并重导出 `subscriptionMerge.ts` 的确定性分层合并引擎与 `signature.ts` 验签契约。
  * 模块边界：位于 src/core/site-adaptation 纯领域层，零网络与存储副作用，严禁引入 QuickJS 或动态求值，且不修改既有 schema/compiler/officialRelease 契约。
  */
 
 import {isPlainRecord} from '@/src/shared/function/guards';
 import {sha256Hex} from '@/src/shared/function/sha256';
 import {
-    COMMUNITY_SUBSCRIPTION_LIMITS,
     isSha256Hex,
     normalizeCommunitySubscriptionUrl,
     validateCommunitySubscriptionPack,
 } from './manifest';
-import {resolveSiteRuleOverride} from './ruleOverride';
-import {parseSiteRulePack, SITE_RULE_LIMITS} from './schema';
+import {parseSiteRulePack} from './schema';
 import {
     canonicalizeRulePackPayload,
     importEcdsaPublicKey,
     RULE_PACK_SIGNING_CONTEXT,
     verifyRulePackSignature,
 } from './signature';
-import type {
-    SiteRecipe,
-    SiteRule,
-    SiteRulePack,
-    SiteRulePackParseResult,
-} from './types';
+import {
+    SUBSCRIPTION_REGISTRY_LIMITS,
+    type CommitSourceSnapshotInput,
+    type CommitVerifiedSourceSnapshotInput,
+    type RegisterSubscriptionInput,
+    type SiteRuleSubscriptionRegistry,
+    type SiteRuleSubscriptionSnapshot,
+    type SiteRuleSubscriptionSource,
+    type SubscriptionMutationResult,
+    type SubscriptionTrustTier,
+} from './subscriptionTypes';
+import type {SiteRulePackParseResult} from './types';
 
 export {
     canonicalizeRulePackPayload,
     importEcdsaPublicKey,
     RULE_PACK_SIGNING_CONTEXT,
+    SUBSCRIPTION_REGISTRY_LIMITS,
     verifyRulePackSignature,
+    type CommitSourceSnapshotInput,
+    type CommitVerifiedSourceSnapshotInput,
+    type RegisterSubscriptionInput,
+    type SiteRuleSubscriptionRegistry,
+    type SiteRuleSubscriptionSnapshot,
+    type SiteRuleSubscriptionSource,
+    type SubscriptionMutationResult,
+    type SubscriptionTrustTier,
 };
-
-export type SubscriptionTrustTier = 'official' | 'community';
-
-export const SUBSCRIPTION_REGISTRY_LIMITS = Object.freeze({
-    maxSources: COMMUNITY_SUBSCRIPTION_LIMITS.maxSources,
-    maxOfficialBytes: SITE_RULE_LIMITS.bytes,
-    maxCommunityBytes: COMMUNITY_SUBSCRIPTION_LIMITS.maxBytes,
-});
-
-export interface SiteRuleSubscriptionSnapshot {
-    version: number;
-    etag: string | null;
-    sha256: string;
-    pack: SiteRulePack;
-    updatedAt: number;
-    signatureKeyId?: string;
-}
-
-export interface SiteRuleSubscriptionSource {
-    id: string;
-    name: string;
-    url: string;
-    tier: SubscriptionTrustTier;
-    enabled: boolean;
-    priority: number;
-    requireSignature?: boolean;
-    active: SiteRuleSubscriptionSnapshot | null;
-    previous: SiteRuleSubscriptionSnapshot | null;
-    lastError: string | null;
-    lastCheckedAt: number | null;
-}
-
-export interface SiteRuleSubscriptionRegistry {
-    version: 1;
-    sources: SiteRuleSubscriptionSource[];
-}
-
-export interface RegisterSubscriptionInput {
-    id: string;
-    name: string;
-    url: string;
-    tier: SubscriptionTrustTier;
-    enabled?: boolean;
-    priority?: number;
-    requireSignature?: boolean;
-}
-
-export interface CommitSourceSnapshotInput {
-    rawText: string;
-    pack: SiteRulePack;
-    version: number;
-    etag?: string | null;
-    expectedSha256?: string;
-    now: number;
-    protectedRuleIds?: ReadonlySet<string>;
-    verifiedSignatureKeyId?: string;
-}
-
-export interface CommitVerifiedSourceSnapshotInput extends Omit<CommitSourceSnapshotInput, 'verifiedSignatureKeyId'> {
-    signature?: string;
-    keyId?: string;
-    requireSignature?: boolean;
-    trustedKeys?: Readonly<Record<string, string | CryptoKey>>;
-    signingContext?: string;
-    subtle?: SubtleCrypto | null;
-}
-
-export type SubscriptionMutationResult<T> =
-    | {ok: true; value: T}
-    | {ok: false; reason: string};
-
-export interface MergedSubscriptionPackInput {
-    registry: SiteRuleSubscriptionRegistry;
-    builtinPack?: SiteRulePack | null;
-    userPack?: SiteRulePack | null;
-    disabledRuleIds?: readonly string[];
-    protectedRuleIds?: ReadonlySet<string>;
-}
+export {mergeSubscriptionRulePacks, type MergedSubscriptionPackInput} from './subscriptionMerge';
 
 const SOURCE_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,63}$/u;
 const DANGEROUS_KEYS = new Set(['__proto__', 'prototype', 'constructor']);
@@ -119,6 +55,7 @@ const MAX_SOURCE_NAME_LENGTH = 120;
 const MIN_PRIORITY = -1000;
 const MAX_PRIORITY = 1000;
 
+/** 浅克隆单个订阅源及其 active/previous 快照指针，确保注册表变更保持不可变语义。 */
 function cloneSource(source: SiteRuleSubscriptionSource): SiteRuleSubscriptionSource {
     return {
         ...source,
@@ -143,8 +80,10 @@ export function validateSiteRulePack(
     tier: SubscriptionTrustTier = 'official',
     protectedRuleIds: ReadonlySet<string> = new Set(),
 ): SiteRulePackParseResult {
+    // 步骤 1：先执行基础站点规则包 schema 解析。
     const parsed = parseSiteRulePack(value);
     if (!parsed.ok) return parsed;
+    // 步骤 2：社区订阅源额外校验安全限额与受保护规则冲突。
     if (tier === 'community') {
         const checked = validateCommunitySubscriptionPack(parsed.pack, protectedRuleIds);
         if (!checked.ok) {
@@ -169,6 +108,7 @@ export function registerSubscriptionSource(
     registry: SiteRuleSubscriptionRegistry,
     input: RegisterSubscriptionInput,
 ): SubscriptionMutationResult<SiteRuleSubscriptionRegistry> {
+    // 步骤 1：校验源数量上限、ID 格式、危险原型键与唯一性。
     if (registry.sources.length >= SUBSCRIPTION_REGISTRY_LIMITS.maxSources) {
         return {ok: false, reason: 'too-many-sources'};
     }
@@ -179,6 +119,7 @@ export function registerSubscriptionSource(
     if (registry.sources.some((item) => item.id === id)) {
         return {ok: false, reason: 'duplicate-source-id'};
     }
+    // 步骤 2：校验名称长度、公网 HTTPS 地址与优先级范围。
     const name = input.name.trim();
     if (!name || name.length > MAX_SOURCE_NAME_LENGTH) {
         return {ok: false, reason: 'invalid-source-name'};
@@ -191,6 +132,7 @@ export function registerSubscriptionSource(
     if (!Number.isSafeInteger(priority) || priority < MIN_PRIORITY || priority > MAX_PRIORITY) {
         return {ok: false, reason: 'invalid-priority'};
     }
+    // 步骤 3：追加初始化后的不可变源记录。
     const nextSource: SiteRuleSubscriptionSource = {
         id,
         name,
@@ -252,6 +194,7 @@ export function commitSubscriptionSnapshot(
     sourceId: string,
     input: CommitSourceSnapshotInput,
 ): SubscriptionMutationResult<SiteRuleSubscriptionRegistry> {
+    // 步骤 1：核验目标源存在性、签名强制要求以及版本号单调不回退。
     const target = registry.sources.find((item) => item.id === sourceId);
     if (!target) return {ok: false, reason: 'source-not-found'};
     if (target.requireSignature && !input.verifiedSignatureKeyId) {
@@ -263,6 +206,7 @@ export function commitSubscriptionSnapshot(
     if (target.active && input.version < target.active.version) {
         return {ok: false, reason: 'version-downgrade'};
     }
+    // 步骤 2：校验原始文本 SHA-256 摘要以及对应信任层级的规则包合法性。
     const actualSha256 = computeSiteRulePackSha256(input.rawText);
     if (input.expectedSha256 !== undefined) {
         const expected = input.expectedSha256.trim().toLowerCase();
@@ -275,6 +219,7 @@ export function commitSubscriptionSnapshot(
         return {ok: false, reason: `invalid-pack:${validated.issues[0]!.path}`};
     }
 
+    // 步骤 3：构造新快照并在内容/版本变化时滚动保留上一稳定快照供单源回滚。
     const nextSnapshot: SiteRuleSubscriptionSnapshot = {
         version: input.version,
         etag: input.etag ?? null,
@@ -306,6 +251,7 @@ export async function commitVerifiedSubscriptionSnapshot(
     sourceId: string,
     input: CommitVerifiedSourceSnapshotInput,
 ): Promise<SubscriptionMutationResult<SiteRuleSubscriptionRegistry>> {
+    // 步骤 1：定位源并判断是否必须执行签名验证。
     const target = registry.sources.find((item) => item.id === sourceId);
     if (!target) return {ok: false, reason: 'source-not-found'};
     const hasSignatureMetadata = input.signature !== undefined || input.keyId !== undefined;
@@ -313,6 +259,7 @@ export async function commitVerifiedSubscriptionSnapshot(
     if (!mustVerify) {
         return commitSubscriptionSnapshot(registry, sourceId, input);
     }
+    // 步骤 2：校验签名元数据及可信公钥集合后执行 ECDSA P-256 验签。
     if (typeof input.signature !== 'string' || typeof input.keyId !== 'string') {
         return {ok: false, reason: 'signature-required'};
     }
@@ -330,6 +277,7 @@ export async function commitVerifiedSubscriptionSnapshot(
     if (!verified.ok) {
         return {ok: false, reason: `invalid-signature:${verified.code}`};
     }
+    // 步骤 3：验签通过后携 keyId 原子提交快照。
     return commitSubscriptionSnapshot(registry, sourceId, {
         ...input,
         verifiedSignatureKeyId: verified.keyId,
@@ -343,6 +291,7 @@ export function recordSubscriptionNotModified(
     now: number,
     etag?: string | null,
 ): SubscriptionMutationResult<SiteRuleSubscriptionRegistry> {
+    // 步骤 1：查找目标源并仅更新 ETag、清除旧错误与刷新检查时间。
     let found = false;
     const sources = registry.sources.map((item) => {
         if (item.id !== sourceId) return cloneSource(item);
@@ -358,6 +307,7 @@ export function recordSubscriptionNotModified(
             lastCheckedAt: now,
         };
     });
+    // 步骤 2：目标不存在时返回明确错误码，否则返回新注册表。
     if (!found) return {ok: false, reason: 'source-not-found'};
     return {ok: true, value: {version: 1, sources}};
 }
@@ -389,9 +339,11 @@ export function rollbackSubscriptionSource(
     sourceId: string,
     now: number,
 ): SubscriptionMutationResult<SiteRuleSubscriptionRegistry> {
+    // 步骤 1：确认目标源存在且保留了上一稳定快照。
     const target = registry.sources.find((item) => item.id === sourceId);
     if (!target) return {ok: false, reason: 'source-not-found'};
     if (!target.previous) return {ok: false, reason: 'no-previous-snapshot'};
+    // 步骤 2：将 previous 提升为 active 并清空回滚槽位与旧错误信息。
     const sources = registry.sources.map((item) => {
         if (item.id !== sourceId) return cloneSource(item);
         const cloned = cloneSource(item);
@@ -404,82 +356,6 @@ export function rollbackSubscriptionSource(
         };
     });
     return {ok: true, value: {version: 1, sources}};
-}
-
-function compareSourcesDeterministically(left: SiteRuleSubscriptionSource, right: SiteRuleSubscriptionSource): number {
-    if (left.priority !== right.priority) return left.priority - right.priority;
-    return left.id.localeCompare(right.id);
-}
-
-function applyPack(
-    targetProfiles: Record<string, SiteRecipe>,
-    targetRules: Map<string, SiteRule>,
-    pack: SiteRulePack,
-    blockedRuleIds?: ReadonlySet<string>,
-): void {
-    // 带 `+`/`-` 前缀的规则在高层只记录相对低层的增删：必须先于本层模板覆盖解析，才能叠加在低层最新选择器上。
-    const inherited: SiteRulePack = {version: 1, profiles: targetProfiles, rules: []};
-    const accepted = pack.rules
-        .filter((rule) => !blockedRuleIds?.has(rule.id))
-        .map((rule) => resolveSiteRuleOverride(pack, rule, (id) => {
-            const base = targetRules.get(id);
-            return base && {pack: inherited, rule: base, isBuiltin: false};
-        }));
-    if (pack.profiles) {
-        for (const [id, recipe] of Object.entries(pack.profiles)) {
-            targetProfiles[id] = recipe;
-        }
-    }
-    for (const rule of accepted) {
-        targetRules.set(rule.id, rule);
-    }
-}
-
-/**
- * 确定性多源站点规则合并引擎：
- * 优先级严格满足 `user > official > community`（可选 `builtinPack` 作为最低基线），
- * 同信任层级内按 `(priority 升序, id 字典序)` 稳定覆盖，最后移除 `disabledRuleIds`。
- */
-export function mergeSubscriptionRulePacks(input: MergedSubscriptionPackInput): SiteRulePack {
-    const profiles: Record<string, SiteRecipe> = {};
-    const rules = new Map<string, SiteRule>();
-    const protectedIds = input.protectedRuleIds ?? new Set<string>();
-
-    if (input.builtinPack) {
-        applyPack(profiles, rules, input.builtinPack);
-    }
-
-    const activeEnabled = input.registry.sources.filter(
-        (source): source is SiteRuleSubscriptionSource & {active: SiteRuleSubscriptionSnapshot} =>
-            source.enabled && source.active !== null,
-    );
-
-    const communitySources = activeEnabled
-        .filter((source) => source.tier === 'community')
-        .sort(compareSourcesDeterministically);
-    for (const source of communitySources) {
-        applyPack(profiles, rules, source.active.pack, protectedIds);
-    }
-
-    const officialSources = activeEnabled
-        .filter((source) => source.tier === 'official')
-        .sort(compareSourcesDeterministically);
-    for (const source of officialSources) {
-        applyPack(profiles, rules, source.active.pack);
-    }
-
-    if (input.userPack) {
-        applyPack(profiles, rules, input.userPack);
-    }
-
-    for (const disabledId of input.disabledRuleIds ?? []) {
-        rules.delete(disabledId);
-    }
-
-    const mergedRules = [...rules.values()];
-    return Object.keys(profiles).length > 0
-        ? {version: 1, profiles, rules: mergedRules}
-        : {version: 1, rules: mergedRules};
 }
 
 /** 校验远程响应是否为带 `payload` 字符串的订阅信封对象（可选携带 SHA-256 与 ECDSA 签名元数据）。 */

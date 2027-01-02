@@ -110,6 +110,13 @@ describe('local writing precheck engine (<5ms)', () => {
         const clean = await engine.check('An hour with a user and a book. 使用TypeScript', {checkCjkSpacing: false});
         expect(clean.issues).toEqual([]);
         expect((await engine.check('   ')).issues).toEqual([]);
+
+        // Surrogate pair (emoji) before double space must not split UTF-16 code units
+        const emojiRes = await engine.check('🚀  world');
+        const doubleSpace = emojiRes.issues.filter(i => i.ruleId === 'punctuation-double-space');
+        expect(doubleSpace).toHaveLength(1);
+        expect(doubleSpace[0]).toMatchObject({start: 2, end: 4, matchedText: '  '});
+        expect(applyPrecheckFix('🚀  world', doubleSpace[0]!, ' ')).toBe('🚀 world');
     });
 
     it('supports ignored words, ignored issue ids, disabled rules, truncation, and pluggable backend fallback', async () => {

@@ -33,11 +33,13 @@ function changedDirectVideo(mutation: MutationRecord): boolean {
 
 /** 扫描覆盖层的被增删子树；扩展自身子树不触发站点扫描。 */
 function changedIdentityImage(mutation: MutationRecord): boolean {
+    // 步骤 1：将全部新增与移除节点压入显式待扫描栈。
     const pending: Node[] = [];
     let count = 0;
     for (const list of [mutation.addedNodes, mutation.removedNodes]) {
         for (const node of list) pending.push(node);
     }
+    // 步骤 2：在节点预算内查找非自有子树中的头像或 GIF 缩略图 img。
     while (pending.length) {
         const node = pending.pop()!;
         count += 1;
@@ -89,13 +91,16 @@ function playerChildren(player: Element): {video: boolean; overlay: Element | nu
     return {video, overlay};
 }
 
+/** 计算 X 播放器身份节点 childList 变更后需要局部重扫的原生覆盖层根元素。 */
 export function xVideoChildListRescanRoot(mutation: MutationRecord): Element | null {
+    // 步骤 1：筛选已连接主文档内的元素 childList 变更并验证 main/article 祖先链。
     if (mutation.type !== 'childList' || mutation.target.nodeType !== 1) return null;
     const target = mutation.target as Element;
     if (!target.isConnected || target.getRootNode() !== target.ownerDocument) return null;
     if (!hasChangedElement(mutation)) return null;
     const {overlay, valid} = ancestry(target);
     if (!valid) return null;
+    // 步骤 2：覆盖层内仅响应头像/缩略图变化，播放器容器仅响应直属 video 增删。
     if (overlay) {
         if (!changedIdentityImage(mutation)) return null;
         const player = overlay.parentElement!;

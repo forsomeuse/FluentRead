@@ -513,6 +513,26 @@ describe('paper-index incremental builder, limits, and query helpers', () => {
         expect(acronymCapped.stats.acronymCount).toBe(1);
     });
 
+    it('does not schedule another frame when cancel() is invoked synchronously inside onProgress', async () => {
+        const scheduleFrame = vi.fn((cb: () => void) => setTimeout(cb, 0));
+        let indexer!: ReturnType<typeof createIncrementalPaperIndexer>;
+        indexer = createIncrementalPaperIndexer(sampleDoc, {
+            limits: {frameBudgetMs: 0.0001},
+            now: (() => {
+                let tick = 0;
+                return () => (tick += 10);
+            })(),
+            scheduleFrame,
+            onProgress: () => {
+                indexer.cancel();
+            },
+        });
+        const snap = await indexer.run();
+        expect(scheduleFrame).not.toHaveBeenCalled();
+        expect(indexer.isDone()).toBe(false);
+        expect(snap.documentId).toBe('paper-1706');
+    });
+
     it('manages reading position stack with deduplication and bounded depth', () => {
         const stack = createReadingPositionStack(2);
         expect(stack.canGoBack()).toBe(false);

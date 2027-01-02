@@ -62,7 +62,9 @@ const BMP_ENTRY_COMBINING_BIT = 0x80;
 const BMP_ENTRY_SCRIPT_MASK = 0x7F;
 const bmpScriptPages: Array<Uint8Array | undefined> = new Array(256);
 
+/** 按高 8 位分页缓存 BMP 码点的书写体系编号与组合符号标志。 */
 function lookupBmpEntry(cp: number): number {
+    // 步骤 1：获取或惰性分配当前 256 码点缓存页，命中时直接返回。
     const pageIndex = cp >>> 8;
     let page = bmpScriptPages[pageIndex];
     if (!page) {
@@ -72,6 +74,8 @@ function lookupBmpEntry(cp: number): number {
     const low = cp & 0xFF;
     let entry = page[low]!;
     if (entry !== 0) return entry;
+
+    // 步骤 2：未命中时匹配 Unicode 字母/组合符号及所属书写体系并回填缓存。
     const character = String.fromCharCode(cp);
     if (!LETTER_PATTERN.test(character)) {
         entry = BMP_ENTRY_NONE;
@@ -93,12 +97,16 @@ function lookupBmpEntry(cp: number): number {
     return entry;
 }
 
+/** 返回码点对应的书写体系（高频区间走数值快路径，补充平面回退正则）。 */
 function scriptOfCodePoint(cp: number, value: string, offset: number): WritingScript | undefined {
+    // 步骤 1：常见 ASCII 拉丁、汉字、假名、谚文与西里尔区间直接数值判断。
     if (cp < 0x80) return (cp >= 0x41 && cp <= 0x5A) || (cp >= 0x61 && cp <= 0x7A) ? 'Latin' : undefined;
     if ((cp >= 0x4E00 && cp <= 0x9FFF) || (cp >= 0x3400 && cp <= 0x4DBF)) return 'Han';
     if ((cp >= 0x3041 && cp <= 0x3096) || (cp >= 0x30A1 && cp <= 0x30FA) || cp === 0x30FC || cp === 0xFF70) return 'Kana';
     if (cp >= 0xAC00 && cp <= 0xD7A3) return 'Hangul';
     if (cp >= 0x0400 && cp <= 0x045F) return 'Cyrillic';
+
+    // 步骤 2：其余 BMP 码点查询分页缓存，补充平面码点执行正则匹配。
     if (cp <= 0xFFFF) {
         const scriptCode = lookupBmpEntry(cp) & BMP_ENTRY_SCRIPT_MASK;
         return scriptCode >= 2 ? SCRIPT_INDEX_LIST[scriptCode - 2]! : undefined;
@@ -111,6 +119,7 @@ function scriptOfCodePoint(cp: number, value: string, offset: number): WritingSc
     return COMBINING_MARK_PATTERN.test(character) ? undefined : 'Other';
 }
 
+/** 判断码点是否为 Unicode 组合附加符号（BMP 查分页缓存，补充平面走正则）。 */
 function isCombiningMarkCodePoint(cp: number, value: string, offset: number, end: number): boolean {
     if (cp < 0x0300) return false;
     if (cp <= 0xFFFF) return (lookupBmpEntry(cp) & BMP_ENTRY_COMBINING_BIT) !== 0;
@@ -125,6 +134,8 @@ export function segmentScriptWords(value: string): ScriptWord[] {
     const words: ScriptWord[] = [];
     let current: ScriptWord | undefined;
     const length = value.length;
+
+    // 步骤 1：逐 Unicode 码点扫描并根据书写体系与连接规则合并或切分词段。
     for (let offset = 0; offset < length;) {
         const cp = value.codePointAt(offset)!;
         const end = offset + (cp > 0xFFFF ? 2 : 1);
@@ -165,6 +176,8 @@ export function segmentScriptWords(value: string): ScriptWord[] {
         }
         offset = end;
     }
+
+    // 步骤 2：回填末尾未闭合词段的文本切片并返回结果数组。
     if (current) current.text = value.slice(current.start, current.end);
     return words;
 }

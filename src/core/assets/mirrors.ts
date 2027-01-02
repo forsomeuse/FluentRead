@@ -12,12 +12,10 @@ const MAX_TRACKED_ORIGINS = 16;
 const preferredOrigins: string[] = [];
 const demotedOrigins = new Map<string, number>();
 
-function normalizeRelativePath(value: string): string {
-    return value.replace(/^\/+/u, '');
-}
-
+/** 去除相对路径前导斜杠并逐段执行 URI 编码，保留斜杠层级分隔符。 */
 function encodePathSegments(relativePath: string): string {
-    return normalizeRelativePath(relativePath)
+    return relativePath
+        .replace(/^\/+/u, '')
         .split('/')
         .map(segment => encodeURIComponent(segment))
         .join('/');
@@ -123,6 +121,7 @@ export function isMirrorOriginDemoted(url: string, now = Date.now()): boolean {
 
 /** 按会话内最近成功的镜像源提前排序、近期失败源后置，同时保留全部候选源与同优先级原始顺序。 */
 export function orderMirrorUrls(urls: readonly string[]): string[] {
+    // 步骤 1：按原始出现顺序对候选镜像地址去重。
     const unique: string[] = [];
     const seen = new Set<string>();
     for (const url of urls) {
@@ -132,10 +131,14 @@ export function orderMirrorUrls(urls: readonly string[]): string[] {
         }
     }
     if ((preferredOrigins.length === 0 && demotedOrigins.size === 0) || unique.length <= 1) return unique;
+
+    // 步骤 2：清理已过冷却窗口的降权源记录。
     const now = Date.now();
     for (const [origin, until] of demotedOrigins) {
         if (until <= now) demotedOrigins.delete(origin);
     }
+
+    // 步骤 3：计算优先级（优选源 < 中性源 < 降权源）并执行稳定排序。
     const rank = (url: string): number => {
         try {
             const origin = new URL(url).origin;

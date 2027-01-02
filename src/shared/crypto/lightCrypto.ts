@@ -51,6 +51,7 @@ function xtime(value: number): number {
     return ((value << 1) ^ (value & 0x80 ? 0x1b : 0)) & 0xff;
 }
 
+/** 在 GF(2^8) 有限域（模不可约多项式 0x11b）上执行两字节乘法，供 AES InvMixColumns 使用。 */
 function gfMul(a: number, b: number): number {
     let result = 0;
     let factor = a;
@@ -63,10 +64,13 @@ function gfMul(a: number, b: number): number {
     return result;
 }
 
+/** 按 FIPS-197 密钥扩展算法将 16 字节 AES-128 密钥扩展为 176 字节轮密钥表。 */
 function expandAes128KeyBytes(key: Uint8Array): Uint8Array {
+    // 步骤 1：校验密钥长度并复制初始 16 字节原始密钥。
     if (key.length !== 16) throw new Error('AES-128 key must be 16 UTF-8 bytes');
     const roundKeys = new Uint8Array(176);
     roundKeys.set(key);
+    // 步骤 2：每 16 字节执行 RotWord、SubWord 与轮常量异或，逐字递推后续轮密钥。
     let rcon = 1;
     for (let offset = 16; offset < 176; offset += 4) {
         let b0 = roundKeys[offset - 4]!;
@@ -93,15 +97,19 @@ function expandAes128Key(utf8Key: string): Uint8Array {
     return expandAes128KeyBytes(utf8Encoder.encode(utf8Key));
 }
 
+/** 将当前 16 字节状态矩阵与指定轮密钥按字节异或（AES AddRoundKey）。 */
 function addRoundKey(state: Uint8Array, roundKeys: Uint8Array, roundOffset: number): void {
     for (let index = 0; index < 16; index += 1) {
         state[index] ^= roundKeys[roundOffset + index]!;
     }
 }
 
+/** 对单个 16 字节分组执行 10 轮 AES-128 正向加密变换并写入输出缓冲。 */
 function encryptAes128Block(input: Uint8Array, offset: number, roundKeys: Uint8Array, output: Uint8Array): void {
+    // 步骤 1：拷贝当前分组并执行第 0 轮 AddRoundKey。
     const state = input.slice(offset, offset + 16);
     addRoundKey(state, roundKeys, 0);
+    // 步骤 2：执行 10 轮 SubBytes、ShiftRows、非末轮 MixColumns 与 AddRoundKey。
     for (let round = 1; round <= 10; round += 1) {
         for (let index = 0; index < 16; index += 1) {
             state[index] = AES_SBOX[state[index]!]!;
@@ -144,9 +152,12 @@ function encryptAes128Block(input: Uint8Array, offset: number, roundKeys: Uint8A
     output.set(state, offset);
 }
 
+/** 对单个 16 字节分组执行 10 轮 AES-128 逆向解密变换并写入输出缓冲。 */
 function decryptAes128Block(input: Uint8Array, offset: number, roundKeys: Uint8Array, output: Uint8Array): void {
+    // 步骤 1：拷贝密文分组并先异或末轮轮密钥。
     const state = input.slice(offset, offset + 16);
     addRoundKey(state, roundKeys, 160);
+    // 步骤 2：逆序执行 10 轮 InvShiftRows、InvSubBytes、AddRoundKey 与非末轮 InvMixColumns。
     for (let round = 9; round >= 0; round -= 1) {
         // InvShiftRows
         let tmp = state[13]!;
@@ -190,6 +201,7 @@ function decryptAes128Block(input: Uint8Array, offset: number, roundKeys: Uint8A
 
 /** 计算 UTF-8 字符串的 RFC 1321 MD5 摘要，返回 16 字节原始摘要。 */
 export function md5Bytes(input: string): Uint8Array {
+    // 步骤 1：按 RFC 1321 执行 UTF-8 编码、0x80 补位与 64 位小端位长附加。
     const message = utf8Encoder.encode(input);
     const paddedLength = (message.length + 9 + 63) & ~63;
     const padded = new Uint8Array(paddedLength);
@@ -199,6 +211,7 @@ export function md5Bytes(input: string): Uint8Array {
     view.setUint32(paddedLength - 8, (message.length * 8) >>> 0, true);
     view.setUint32(paddedLength - 4, Math.floor(message.length / 0x20000000) >>> 0, true);
 
+    // 步骤 2：初始化四寄存器并按 64 字节分块执行 64 步压缩函数。
     let a0 = 0x67452301;
     let b0 = 0xefcdab89;
     let c0 = 0x98badcfe;
@@ -278,7 +291,9 @@ export function aesEcbEncryptUtf8Base64(plaintext: string, utf8Key: string): str
     return bytesToBase64(output);
 }
 
+/** 校验并移除 PKCS#7 填充，按严格 UTF-8 解码明文字符串。 */
 function unpadPkcs7Utf8(plain: Uint8Array): string {
+    // 步骤 1：验证末字节填充长度及全部填充字节一致性。
     const padLength = plain[plain.length - 1]!;
     if (padLength < 1 || padLength > 16) {
         throw new Error('Invalid PKCS#7 padding');
@@ -288,16 +303,19 @@ function unpadPkcs7Utf8(plain: Uint8Array): string {
             throw new Error('Invalid PKCS#7 padding');
         }
     }
+    // 步骤 2：截除填充字节后执行严格 UTF-8 解码。
     return utf8Decoder.decode(plain.subarray(0, plain.length - padLength));
 }
 
 /** 使用 AES-128-ECB + PKCS#7 解密标准 Base64 密文，校验填充与 UTF-8 合法性后返回明文。 */
 export function aesEcbDecryptBase64Utf8(ciphertextBase64: string, utf8Key: string): string {
+    // 步骤 1：扩展密钥、解码 Base64 并校验密文为非空 16 字节整数倍。
     const roundKeys = expandAes128Key(utf8Key);
     const cipher = base64ToBytes(ciphertextBase64);
     if (cipher.length === 0 || cipher.length % 16 !== 0) {
         throw new Error('Invalid AES-ECB ciphertext length');
     }
+    // 步骤 2：逐块执行 ECB 解密并校验 PKCS#7 填充。
     const plain = new Uint8Array(cipher.length);
     for (let offset = 0; offset < cipher.length; offset += 16) {
         decryptAes128Block(cipher, offset, roundKeys, plain);
@@ -307,6 +325,7 @@ export function aesEcbDecryptBase64Utf8(ciphertextBase64: string, utf8Key: strin
 
 /** 使用 AES-128-CBC + PKCS#7 解密 Base64 或 Base64URL 密文，校验 IV、填充与 UTF-8 合法性后返回明文。 */
 export function aesCbcDecryptBase64UrlUtf8(ciphertext: string, keyBytes: Uint8Array, ivBytes: Uint8Array): string {
+    // 步骤 1：扩展密钥、校验 16 字节 IV 并归一化 Base64URL 密文。
     const roundKeys = expandAes128KeyBytes(keyBytes);
     if (ivBytes.length !== 16) throw new Error('AES-128 IV must be 16 bytes');
     const normalized = ciphertext.trim().replace(/-/gu, '+').replace(/_/gu, '/');
@@ -315,6 +334,7 @@ export function aesCbcDecryptBase64UrlUtf8(ciphertext: string, keyBytes: Uint8Ar
     if (cipher.length === 0 || cipher.length % 16 !== 0) {
         throw new Error('Invalid AES-CBC ciphertext length');
     }
+    // 步骤 2：逐块解密并与前一密文块（首块使用 IV）异或，最后去填充解码 UTF-8。
     const plain = new Uint8Array(cipher.length);
     for (let offset = 0; offset < cipher.length; offset += 16) {
         decryptAes128Block(cipher, offset, roundKeys, plain);

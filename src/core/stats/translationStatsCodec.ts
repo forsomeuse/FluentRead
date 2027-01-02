@@ -1,7 +1,7 @@
 /**
  * @file src/core/stats/translationStatsCodec.ts
- * 文件职责：实现翻译统计 v2 的紧凑元组汇总、稀疏错误表、精简请求记录编解码，以及旧版 v1 数据的无损升级转换。
- * 主要内容：提供 15 元翻译汇总元组与 9 元线路汇总元组的创建、原地累加与合并；提供请求事件的白名单清洗与短键压缩解包；为 Dexie v2->v3 迁移提供防御性转换辅助函数。
+ * 文件职责：实现翻译统计 v2 精简请求记录的白名单清洗、短键压缩解包与旧版 v1/v2 IndexedDB 记录的无损升级转换，并统一导出元组操作。
+ * 主要内容：重新导出 translationStatsTuples 中的全部元组常量与原地折叠函数；提供 CompactTranslationRequestRecord 契约、事件与线路尝试归一化、短键编解码以及 Dexie 迁移转换函数。
  * 模块边界：本文件只处理纯内存数据结构与编解码，不访问 IndexedDB、浏览器 runtime、配置或 UI 组件。
  */
 
@@ -14,6 +14,15 @@ import {
     normalizeIdentifier,
     STATS_MAX_TIMESTAMP,
 } from './sanitize';
+import {
+    createEmptyRouteTuple,
+    createEmptyStatsTuple,
+    ROUTE_TUPLE,
+    STATS_TUPLE,
+    type PackedTranslationRouteTuple,
+    type PackedTranslationStatsTuple,
+    type SparseErrorKindMap,
+} from './translationStatsTuples';
 import {
     TRANSLATION_REQUEST_MODES,
     TRANSLATION_REQUEST_OUTCOMES,
@@ -32,83 +41,30 @@ import {
     type TranslationStatsErrorKind,
 } from './translationStatsTypes';
 
-/** 15 元翻译汇总元组索引常量，避免在热路径为每条汇总重复写入 40 个字符串键。 */
-export const STATS_TUPLE = {
-    REQ: 0,
-    OK: 1,
-    ERR: 2,
-    TIMEOUT: 3,
-    CANCEL: 4,
-    SRC_CACHE: 5,
-    SRC_PARTIAL: 6,
-    SRC_SHARED: 7,
-    SEG: 8,
-    CACHED_SEG: 9,
-    SHARED_SEG: 10,
-    SRC_CHARS: 11,
-    LAT_COUNT: 12,
-    LAT_MS: 13,
-    LAT_MAX_MS: 14,
-} as const;
-export const STATS_TUPLE_LENGTH = 15 as const;
-
-/** 9 元免费翻译线路汇总元组索引常量。 */
-export const ROUTE_TUPLE = {
-    ATTEMPTS: 0,
-    OK: 1,
-    ERR: 2,
-    TIMEOUT: 3,
-    CANCEL: 4,
-    CHARS: 5,
-    LAT_COUNT: 6,
-    LAT_MS: 7,
-    LAT_MAX_MS: 8,
-} as const;
-export const ROUTE_TUPLE_LENGTH = 9 as const;
-
-export type PackedTranslationStatsTuple = [
-    number, number, number, number, number,
-    number, number, number, number, number,
-    number, number, number, number, number,
-];
-
-export type PackedTranslationRouteTuple = [
-    number, number, number, number, number,
-    number, number, number, number,
-];
-
-/** 稀疏错误计数表：键为 TRANSLATION_STATS_ERROR_KINDS 下标字符串，0 错误桶直接省略。 */
-export type SparseErrorKindMap = Record<string, number>;
-
-export interface PackedTranslationStatsHourlyRollup {
-    h: number;
-    s: string;
-    m: string;
-    v: PackedTranslationStatsTuple;
-    e?: SparseErrorKindMap;
-}
-
-export interface PackedTranslationStatsDailyRollup {
-    d: number;
-    s: string;
-    m: string;
-    v: PackedTranslationStatsTuple;
-    e?: SparseErrorKindMap;
-}
-
-export interface PackedTranslationRouteHourlyRollup {
-    h: number;
-    s: string;
-    r: string;
-    v: PackedTranslationRouteTuple;
-}
-
-export interface PackedTranslationRouteDailyRollup {
-    d: number;
-    s: string;
-    r: string;
-    v: PackedTranslationRouteTuple;
-}
+export {
+    cloneRouteTuple,
+    cloneStatsTuple,
+    createEmptyRouteTuple,
+    createEmptyStatsTuple,
+    finalizeSparseErrorMap,
+    foldRouteAttemptIntoTuple,
+    foldTranslationEventIntoTuple,
+    isTranslationLatencySample,
+    mergeRouteTuples,
+    mergeSparseErrorMaps,
+    mergeTranslationTuples,
+    ROUTE_TUPLE,
+    ROUTE_TUPLE_LENGTH,
+    STATS_TUPLE,
+    STATS_TUPLE_LENGTH,
+    type PackedTranslationRouteDailyRollup,
+    type PackedTranslationRouteHourlyRollup,
+    type PackedTranslationRouteTuple,
+    type PackedTranslationStatsDailyRollup,
+    type PackedTranslationStatsHourlyRollup,
+    type PackedTranslationStatsTuple,
+    type SparseErrorKindMap,
+} from './translationStatsTuples';
 
 /** 落盘在 IndexedDB requests 表的短键记录，仅建 &id 与 [t+id] 两个索引。 */
 export interface CompactTranslationRequestRecord {
@@ -128,42 +84,7 @@ export interface CompactTranslationRequestRecord {
     rt?: string[];
 }
 
-export function createEmptyStatsTuple(): PackedTranslationStatsTuple {
-    return [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
-}
-
-export function createEmptyRouteTuple(): PackedTranslationRouteTuple {
-    return [0, 0, 0, 0, 0, 0, 0, 0, 0];
-}
-
-export function cloneStatsTuple(source?: readonly number[]): PackedTranslationStatsTuple {
-    const next = createEmptyStatsTuple();
-    if (source) {
-        for (let index = 0; index < STATS_TUPLE_LENGTH; index += 1) {
-            const value = source[index];
-            next[index] = typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : 0;
-        }
-    }
-    return next;
-}
-
-export function cloneRouteTuple(source?: readonly number[]): PackedTranslationRouteTuple {
-    const next = createEmptyRouteTuple();
-    if (source) {
-        for (let index = 0; index < ROUTE_TUPLE_LENGTH; index += 1) {
-            const value = source[index];
-            next[index] = typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : 0;
-        }
-    }
-    return next;
-}
-
-export function isTranslationLatencySample(
-    event: Pick<StoredTranslationRequestEvent, 'outcome' | 'source'>,
-): boolean {
-    return event.outcome === 'success' && (event.source === 'network' || event.source === 'partial');
-}
-
+/** 清洗并去重排序单次请求的内部线路标识列表，限制最大保留条数。 */
 function normalizeRoutes(value: unknown): string[] {
     if (!Array.isArray(value)) return [];
     const routes = value
@@ -175,6 +96,7 @@ function normalizeRoutes(value: unknown): string[] {
 
 /** 按白名单归一化单条翻译请求事件，调用方附带的原文、译文或未知字段不会进入存储。 */
 export function normalizeTranslationRequestEvent(event: TranslationRequestStatsEvent): StoredTranslationRequestEvent {
+    // 步骤 1：校验对象形状与受支持的事件版本号。
     if (!event || typeof event !== 'object' || Array.isArray(event)) {
         throw new TypeError('翻译统计事件必须是对象');
     }
@@ -185,6 +107,7 @@ export function normalizeTranslationRequestEvent(event: TranslationRequestStatsE
     ) {
         throw new TypeError('翻译统计事件版本不受支持');
     }
+    // 步骤 2：校验结果枚举、段落计数关系及失败场景下的错误类别与 HTTP 状态码。
     const outcome = assertMember(event.outcome, TRANSLATION_REQUEST_OUTCOMES, '翻译统计事件 outcome');
     const segmentCount = assertSafeCount(event.segmentCount, '翻译统计事件 segmentCount');
     const cachedSegments = assertSafeCount(event.cachedSegments, '翻译统计事件 cachedSegments');
@@ -199,6 +122,7 @@ export function normalizeTranslationRequestEvent(event: TranslationRequestStatsE
         ? event.statusCode
         : undefined;
 
+    // 步骤 3：组装仅包含白名单字段的标准请求事件对象。
     return {
         id: event.id === undefined
             ? createStatsEventId('request')
@@ -221,8 +145,10 @@ export function normalizeTranslationRequestEvent(event: TranslationRequestStatsE
 
 /** 清洗免费链线路尝试列表；非法项静默跳过，避免影响主请求统计。 */
 export function normalizeTranslationRouteAttempts(value: unknown): TranslationRouteAttempt[] {
+    // 步骤 1：确认输入为数组并按上限截取候选尝试。
     if (!Array.isArray(value)) return [];
     const attempts: TranslationRouteAttempt[] = [];
+    // 步骤 2：逐条校验线路名、结果枚举、耗时与字符数，仅保留完整合法记录。
     for (const candidate of value.slice(0, TRANSLATION_STATS_MAX_ROUTE_ATTEMPTS)) {
         if (!candidate || typeof candidate !== 'object') continue;
         const attempt = candidate as Partial<TranslationRouteAttempt>;
@@ -243,111 +169,11 @@ export function normalizeTranslationRouteAttempts(value: unknown): TranslationRo
     return attempts;
 }
 
-/** 原地把单条请求事件折叠进 15 元元组与稀疏错误表，避免事务内反复对象克隆。 */
-export function foldTranslationEventIntoTuple(
-    tuple: PackedTranslationStatsTuple,
-    errors: SparseErrorKindMap,
-    event: StoredTranslationRequestEvent,
-): void {
-    tuple[STATS_TUPLE.REQ] += 1;
-    if (event.outcome === 'success') tuple[STATS_TUPLE.OK] += 1;
-    else if (event.outcome === 'error') tuple[STATS_TUPLE.ERR] += 1;
-    else if (event.outcome === 'timeout') tuple[STATS_TUPLE.TIMEOUT] += 1;
-    else tuple[STATS_TUPLE.CANCEL] += 1;
-
-    if (event.source === 'cache') tuple[STATS_TUPLE.SRC_CACHE] += 1;
-    else if (event.source === 'partial') tuple[STATS_TUPLE.SRC_PARTIAL] += 1;
-    else if (event.source === 'shared') {
-        tuple[STATS_TUPLE.SRC_SHARED] += 1;
-        tuple[STATS_TUPLE.SHARED_SEG] += event.segmentCount;
-    }
-
-    tuple[STATS_TUPLE.SEG] += event.segmentCount;
-    tuple[STATS_TUPLE.CACHED_SEG] += event.cachedSegments;
-    tuple[STATS_TUPLE.SRC_CHARS] += event.sourceChars;
-
-    if (event.errorKind) {
-        const errorIndex = TRANSLATION_STATS_ERROR_KINDS.indexOf(event.errorKind);
-        if (errorIndex >= 0) {
-            const key = String(errorIndex);
-            errors[key] = (errors[key] ?? 0) + 1;
-        }
-    }
-
-    if (isTranslationLatencySample(event)) {
-        tuple[STATS_TUPLE.LAT_COUNT] += 1;
-        tuple[STATS_TUPLE.LAT_MS] += event.durationMs;
-        if (event.durationMs > tuple[STATS_TUPLE.LAT_MAX_MS]) {
-            tuple[STATS_TUPLE.LAT_MAX_MS] = event.durationMs;
-        }
-    }
-}
-
-/** 原地合并两个 15 元翻译统计元组（第 14 项取最大值）。 */
-export function mergeTranslationTuples(
-    target: PackedTranslationStatsTuple,
-    source: readonly number[],
-): void {
-    for (let index = 0; index < STATS_TUPLE.LAT_MAX_MS; index += 1) {
-        target[index] += source[index] ?? 0;
-    }
-    const sourceMax = source[STATS_TUPLE.LAT_MAX_MS] ?? 0;
-    if (sourceMax > target[STATS_TUPLE.LAT_MAX_MS]) target[STATS_TUPLE.LAT_MAX_MS] = sourceMax;
-}
-
-/** 原地合并稀疏错误计数表。 */
-export function mergeSparseErrorMaps(target: SparseErrorKindMap, source?: SparseErrorKindMap): void {
-    if (!source) return;
-    for (const [key, value] of Object.entries(source)) {
-        if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
-            target[key] = (target[key] ?? 0) + value;
-        }
-    }
-}
-
-/** 仅当存在非零错误项时返回错误表，否则返回 undefined 以便落盘省略该属性。 */
-export function finalizeSparseErrorMap(errors: SparseErrorKindMap): SparseErrorKindMap | undefined {
-    return Object.keys(errors).length > 0 ? errors : undefined;
-}
-
-/** 原地把单条免费链尝试折叠进 9 元线路元组。 */
-export function foldRouteAttemptIntoTuple(
-    tuple: PackedTranslationRouteTuple,
-    attempt: TranslationRouteAttempt,
-): void {
-    tuple[ROUTE_TUPLE.ATTEMPTS] += 1;
-    if (attempt.outcome === 'success') {
-        tuple[ROUTE_TUPLE.OK] += 1;
-        tuple[ROUTE_TUPLE.LAT_COUNT] += 1;
-        tuple[ROUTE_TUPLE.LAT_MS] += attempt.durationMs;
-        if (attempt.durationMs > tuple[ROUTE_TUPLE.LAT_MAX_MS]) {
-            tuple[ROUTE_TUPLE.LAT_MAX_MS] = attempt.durationMs;
-        }
-    } else if (attempt.outcome === 'error') {
-        tuple[ROUTE_TUPLE.ERR] += 1;
-    } else if (attempt.outcome === 'timeout') {
-        tuple[ROUTE_TUPLE.TIMEOUT] += 1;
-    } else {
-        tuple[ROUTE_TUPLE.CANCEL] += 1;
-    }
-    tuple[ROUTE_TUPLE.CHARS] += attempt.chars;
-}
-
-/** 原地合并两个 9 元线路统计元组。 */
-export function mergeRouteTuples(
-    target: PackedTranslationRouteTuple,
-    source: readonly number[],
-): void {
-    for (let index = 0; index < ROUTE_TUPLE.LAT_MAX_MS; index += 1) {
-        target[index] += source[index] ?? 0;
-    }
-    const sourceMax = source[ROUTE_TUPLE.LAT_MAX_MS] ?? 0;
-    if (sourceMax > target[ROUTE_TUPLE.LAT_MAX_MS]) target[ROUTE_TUPLE.LAT_MAX_MS] = sourceMax;
-}
-
 /** 把标准化请求事件压缩为短键存储记录。 */
 export function packTranslationRequestRecord(event: StoredTranslationRequestEvent): CompactTranslationRequestRecord {
+    // 步骤 1：映射可选错误类别为枚举下标。
     const errorIndex = event.errorKind ? TRANSLATION_STATS_ERROR_KINDS.indexOf(event.errorKind) : -1;
+    // 步骤 2：输出省略零值/空集合的短键落盘对象。
     return {
         id: event.id,
         t: event.startedAt,
@@ -368,12 +194,14 @@ export function packTranslationRequestRecord(event: StoredTranslationRequestEven
 
 /** 把短键存储记录解包为设置页可直接展示的请求事件。 */
 export function unpackTranslationRequestRecord(record: CompactTranslationRequestRecord): StoredTranslationRequestEvent {
+    // 步骤 1：将枚举下标还原为安全默认值兜底的语义字符串。
     const mode: TranslationRequestMode = TRANSLATION_REQUEST_MODES[record.md] ?? 'single';
     const source: TranslationRequestSource = TRANSLATION_REQUEST_SOURCES[record.sr] ?? 'network';
     const outcome: TranslationRequestOutcome = TRANSLATION_REQUEST_OUTCOMES[record.o] ?? 'success';
     const errorKind: TranslationStatsErrorKind | undefined = record.ek !== undefined
         ? TRANSLATION_STATS_ERROR_KINDS[record.ek]
         : undefined;
+    // 步骤 2：组装并浅拷贝路由数组后返回标准事件对象。
     return {
         id: record.id,
         startedAt: record.t,
@@ -404,6 +232,7 @@ export function convertLegacyTranslationRollup(value: unknown): {
     tuple: PackedTranslationStatsTuple;
     errors: SparseErrorKindMap;
 } | null {
+    // 步骤 1：校验主键字段（时间桶起点与服务 ID）有效性。
     if (!isPlainRecord(value)) return null;
     if (typeof value.bucketStart !== 'number' || !Number.isFinite(value.bucketStart) || value.bucketStart < 0) return null;
     if (typeof value.serviceId !== 'string' || !value.serviceId.trim()) return null;
@@ -412,6 +241,7 @@ export function convertLegacyTranslationRollup(value: unknown): {
     const outcomes = isPlainRecord(value.outcomes) ? value.outcomes : {};
     const sources = isPlainRecord(value.sources) ? value.sources : {};
     const errorKinds = isPlainRecord(value.errorKinds) ? value.errorKinds : {};
+    // 步骤 2：将旧版展开字段映射填充至 15 元紧凑元组。
     const tuple = createEmptyStatsTuple();
     tuple[STATS_TUPLE.REQ] = safePositiveNumber(value.requestCount);
     tuple[STATS_TUPLE.OK] = safePositiveNumber(outcomes.success);
@@ -429,6 +259,7 @@ export function convertLegacyTranslationRollup(value: unknown): {
     tuple[STATS_TUPLE.LAT_MS] = safePositiveNumber(value.latencyDurationMs);
     tuple[STATS_TUPLE.LAT_MAX_MS] = safePositiveNumber(value.latencyMaxDurationMs);
 
+    // 步骤 3：仅保留计数大于零的错误分类到稀疏错误表。
     const errors: SparseErrorKindMap = {};
     TRANSLATION_STATS_ERROR_KINDS.forEach((kind, index) => {
         const count = safePositiveNumber(errorKinds[kind]);
@@ -444,10 +275,12 @@ export function convertLegacyRouteRollup(value: unknown): {
     route: string;
     tuple: PackedTranslationRouteTuple;
 } | null {
+    // 步骤 1：校验主键字段（时间桶起点、服务 ID 与线路 ID）。
     if (!isPlainRecord(value)) return null;
     if (typeof value.bucketStart !== 'number' || !Number.isFinite(value.bucketStart) || value.bucketStart < 0) return null;
     if (typeof value.serviceId !== 'string' || !value.serviceId.trim()) return null;
     if (typeof value.route !== 'string' || !value.route.trim()) return null;
+    // 步骤 2：将旧版计数与延迟字段映射至 9 元线路元组。
     const outcomes = isPlainRecord(value.outcomes) ? value.outcomes : {};
     const tuple = createEmptyRouteTuple();
     tuple[ROUTE_TUPLE.ATTEMPTS] = safePositiveNumber(value.attemptCount);

@@ -91,12 +91,14 @@ export function getDailyRetentionCutoffKey(now: number, retentionDays: number): 
 
 /** 生成今日逐小时槽位；夏令时切换日自然产出 23 或 25 个唯一槽位。 */
 export function buildHourlyTimelineAxis(now: number): TimelineSlot[] {
+    // 步骤 1：定位当日与次日的本地零点以自然兼容夏令时 23/25 小时日。
     const date = new Date(now);
     date.setHours(0, 0, 0, 0);
     const todayStart = date.getTime();
     date.setDate(date.getDate() + 1);
     date.setHours(0, 0, 0, 0);
     const tomorrowStart = date.getTime();
+    // 步骤 2：按整小时步进生成带分钟键与展示标签的槽位序列。
     const slots: TimelineSlot[] = [];
     for (let startedAt = todayStart; startedAt < tomorrowStart; startedAt += HOUR_MS) {
         date.setTime(startedAt);
@@ -113,11 +115,13 @@ export function buildHourlyTimelineAxis(now: number): TimelineSlot[] {
 
 /** 生成 7 天或 30 天逐日槽位。 */
 export function buildDailyTimelineAxis(range: Exclude<StatsRange, 'today'>, now: number): TimelineSlot[] {
+    // 步骤 1：计算窗口天数并定位首个日期的本地零点。
     const days = range === '7d' ? 7 : 30;
     const date = new Date(now);
     date.setHours(0, 0, 0, 0);
     date.setDate(date.getDate() - (days - 1));
     date.setHours(0, 0, 0, 0);
+    // 步骤 2：逐日推进生成包含 YYYYMMDD 整数桶键与展示标签的槽位数组。
     const slots = new Array<TimelineSlot>(days);
     for (let index = 0; index < days; index += 1) {
         if (index > 0) {

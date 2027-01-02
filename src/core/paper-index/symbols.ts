@@ -1,11 +1,14 @@
 /**
  * @file src/core/paper-index/symbols.ts
- * 文件职责：实现学术论文数学符号归一化、优雅可读排版格式化、复合上下标拆解、首次定义启发式抽取与全文符号出现点匹配。
- * 主要内容：支持 LaTeX 数学命令与 Unicode 希腊/花体/黑板粗体/上下标互转，提供 formatPaperSymbolDisplay 将裸 LaTeX（如 \theta_t、\mathcal{L}_{\text{cal}}）转为可读符号（θₜ、ℒ_cal），解析如 W_Q^(l) 与 θ_t 的基底符号及子成分；通过英中文显式定义句模板与赋值/集合归属启发式提取符号释义，并输出有界定义句与符号出现区间。
- * 模块边界：纯字符串与词法解析算法，无 DOM、MathML 渲染器或外部数学库依赖。
+ * 文件职责：实现学术论文数学符号归一化、复合上下标拆解、首次定义启发式抽取与全文符号出现点匹配。
+ * 主要内容：复用同目录 symbolTables.ts 的映射与排版工具，解析如 W_Q^(l) 与 θ_t 的基底符号及子成分；通过英中文显式定义句模板与赋值/集合归属启发式提取符号释义，并输出有界定义句与符号出现区间。
+ * 模块边界：位于 src/core/paper-index 领域层，仅单向依赖同目录 symbolTables.ts 与 types.ts，无 DOM、MathML 渲染器或外部数学库依赖。
  */
 
+import {formatPaperSymbolDisplay, stripMathFormatting} from './symbolTables';
 import type {PaperAnchor, PaperDefinitionCandidate, PaperDefinitionConfidence, PaperSymbolDefinition} from './types';
+
+export {formatPaperSymbolDisplay};
 
 export interface NormalizedPaperSymbol {
     readonly canonicalKey: string;
@@ -28,88 +31,6 @@ export interface SymbolOccurrenceSpan {
     readonly end: number;
 }
 
-const LATEX_GREEK_TO_UNICODE: Readonly<Record<string, string>> = {
-    '\\alpha': 'α',
-    '\\beta': 'β',
-    '\\gamma': 'γ',
-    '\\delta': 'δ',
-    '\\epsilon': 'ε',
-    '\\varepsilon': 'ε',
-    '\\zeta': 'ζ',
-    '\\eta': 'η',
-    '\\theta': 'θ',
-    '\\vartheta': 'θ',
-    '\\iota': 'ι',
-    '\\kappa': 'κ',
-    '\\lambda': 'λ',
-    '\\mu': 'μ',
-    '\\nu': 'ν',
-    '\\xi': 'ξ',
-    '\\pi': 'π',
-    '\\rho': 'ρ',
-    '\\sigma': 'σ',
-    '\\tau': 'τ',
-    '\\phi': 'φ',
-    '\\varphi': 'φ',
-    '\\chi': 'χ',
-    '\\psi': 'ψ',
-    '\\omega': 'ω',
-    '\\Gamma': 'Γ',
-    '\\Delta': 'Δ',
-    '\\Theta': 'Θ',
-    '\\Lambda': 'Λ',
-    '\\Xi': 'Ξ',
-    '\\Pi': 'Π',
-    '\\Sigma': 'Σ',
-    '\\Phi': 'Φ',
-    '\\Psi': 'Ψ',
-    '\\Omega': 'Ω',
-};
-
-const LATEX_MATHCAL_TO_UNICODE: Readonly<Record<string, string>> = {
-    A: '𝒜', B: 'ℬ', C: '𝒞', D: '𝒟', E: 'ℰ', F: 'ℱ', G: '𝒢', H: 'ℋ', I: 'ℐ',
-    J: '𝒥', K: '𝒦', L: 'ℒ', M: 'ℳ', N: '𝒩', O: '𝒪', P: '𝒫', Q: '𝒬', R: 'ℛ',
-    S: '𝒮', T: '𝒯', U: '𝒰', V: '𝒱', W: '𝒲', X: '𝒳', Y: '𝒴', Z: '𝒵',
-};
-
-const LATEX_MATHBB_TO_UNICODE: Readonly<Record<string, string>> = {
-    C: 'ℂ', E: '𝔼', H: 'ℍ', I: '𝕀', N: 'ℕ', P: 'ℙ', Q: 'ℚ', R: 'ℝ', Z: 'ℤ',
-};
-
-const LATEX_MISC_TO_UNICODE: Readonly<Record<string, string>> = {
-    '\\ell': 'ℓ',
-    '\\infty': '∞',
-    '\\prime': '′',
-    '\\ast': '∗',
-    '\\star': '⋆',
-    '\\times': '×',
-    '\\cdot': '·',
-};
-
-const LATEX_ACCENT_COMBINING: Readonly<Record<string, string>> = {
-    hat: '\u0302',
-    tilde: '\u0303',
-    bar: '\u0304',
-    overline: '\u0304',
-    vec: '\u20D7',
-};
-
-const UNICODE_SUBSCRIPT_MAP: Readonly<Record<string, string>> = {
-    '0': '₀', '1': '₁', '2': '₂', '3': '₃', '4': '₄', '5': '₅', '6': '₆', '7': '₇', '8': '₈', '9': '₉',
-    '+': '₊', '-': '₋', '=': '₌', '(': '₍', ')': '₎',
-    a: 'ₐ', e: 'ₑ', h: 'ₕ', i: 'ᵢ', j: 'ⱼ', k: 'ₖ', l: 'ₗ', m: 'ₘ', n: 'ₙ', o: 'ₒ', p: 'ₚ', r: 'ᵣ', s: 'ₛ', t: 'ₜ', u: 'ᵤ', v: 'ᵥ', x: 'ₓ',
-    β: 'ᵦ', γ: 'ᵧ', ρ: 'ᵨ', φ: 'ᵩ', χ: 'ᵪ',
-};
-
-const UNICODE_SUPERSCRIPT_MAP: Readonly<Record<string, string>> = {
-    '0': '⁰', '1': '¹', '2': '²', '3': '³', '4': '⁴', '5': '⁵', '6': '⁶', '7': '⁷', '8': '⁸', '9': '⁹',
-    '+': '⁺', '-': '⁻', '=': '⁼', '(': '⁽', ')': '⁾', "'": '′',
-    a: 'ᵃ', b: 'ᵇ', c: 'ᶜ', d: 'ᵈ', e: 'ᵉ', f: 'ᶠ', g: 'ᵍ', h: 'ʰ', i: 'ⁱ', j: 'ʲ', k: 'ᵏ', l: 'ˡ', m: 'ᵐ', n: 'ⁿ', o: 'ᵒ', p: 'ᵖ', r: 'ʳ', s: 'ˢ', t: 'ᵗ', u: 'ᵘ', v: 'ᵛ', w: 'ʷ', x: 'ˣ', y: 'ʸ', z: 'ᶻ',
-    H: 'ᴴ', I: 'ᴵ', K: 'ᴷ', L: 'ᴸ', M: 'ᴹ', N: 'ᴺ', P: 'ᴾ', R: 'ᴿ', T: 'ᵀ', V: 'ⱽ', W: 'ᵂ',
-};
-
-const MATH_DECORATION_PATTERN = /\\(?:mathcal|mathbb|mathbf|boldsymbol|mathrm|mathit|text|operatorname|hat|tilde|bar|vec|overline|underline)\{([^{}]+)\}/gu;
-const DISPLAY_UNWRAP_PATTERN = /\\(?:mathbf|boldsymbol|mathrm|mathit|text|operatorname|underline)\{([^{}]+)\}/gu;
 const SYMBOL_TOKEN_SOURCE = '(?:\\\\(?:alpha|beta|gamma|delta|varepsilon|epsilon|zeta|eta|vartheta|theta|iota|kappa|lambda|mu|nu|xi|pi|rho|sigma|tau|varphi|phi|chi|psi|omega|Gamma|Delta|Theta|Lambda|Xi|Pi|Sigma|Phi|Psi|Omega)|\\\\(?:mathcal|mathbb|mathbf|boldsymbol|mathrm)\\{[A-Za-z]\\}|[α-ωΑ-Ω]|[A-Za-z])(?:(?:_\\{(?:\\\\(?:text|mathrm)\\{[A-Za-z0-9,+-]{1,12}\\}|[A-Za-z0-9,+-]{1,12})\\}|_[A-Za-z0-9]{1,6})|(?:\\^\\{(?:\\\\(?:text|mathrm)\\{[A-Za-z0-9()+,*-]{1,12}\\}|[A-Za-z0-9()+,*-]{1,12})\\}|\\^[A-Za-z0-9*′\']{1,4})){0,2}';
 const EXPLICIT_SYMBOL_DEFINITION_PATTERNS: readonly RegExp[] = [
     new RegExp(`\\b(?:[Ww]here|[Hh]ere)\\s+\\$?(${SYMBOL_TOKEN_SOURCE})\\$?\\s+(?:denotes|represents|is|stands\\s+for|refers\\s+to|means|indicates|parameterizes|controls)\\s+([^.!?;\\n]{4,240})`, 'gu'),
@@ -121,116 +42,39 @@ const HEURISTIC_SYMBOL_DEFINITION_PATTERNS: readonly RegExp[] = [
     new RegExp(`(?:^|[\\s,(])\\$?(${SYMBOL_TOKEN_SOURCE})\\$?\\s*(?:∈|\\\\in|:=|≔)\\s*([^.!?;。；\\n]{2,160})`, 'gu'),
 ];
 const STOP_SINGLE_LETTERS = new Set(['a', 'A', 'I']);
+const ASCII_WORD_TOKEN_PATTERN = /^[A-Za-z0-9_]+$/u;
 
+/** 折叠多余空白并按字符上限截断定义句，超长时追加省略号。 */
 function clampSentence(sentence: string, maxChars: number): string {
     const compact = sentence.replace(/\s+/gu, ' ').trim();
     return compact.length <= maxChars ? compact : `${compact.slice(0, Math.max(1, maxChars - 1)).trimEnd()}…`;
 }
 
-const LATEX_COMMAND_TO_UNICODE: Readonly<Record<string, string>> = {
-    ...LATEX_GREEK_TO_UNICODE,
-    ...LATEX_MISC_TO_UNICODE,
-};
-
-const LATEX_COMMAND_PATTERN = new RegExp(
-    `\\\\(?:${Object.keys(LATEX_COMMAND_TO_UNICODE)
-        .map(cmd => cmd.slice(1))
-        .sort((a, b) => b.length - a.length)
-        .join('|')})(?![A-Za-z])`,
-    'gu',
-);
-
-const ASCII_WORD_TOKEN_PATTERN = /^[A-Za-z0-9_]+$/u;
-
-function replaceLatexCommands(input: string): string {
-    if (!input.includes('\\')) return input;
-    return input.replace(LATEX_COMMAND_PATTERN, match => LATEX_COMMAND_TO_UNICODE[match]!);
-}
-
-function mapScriptChars(content: string, table: Readonly<Record<string, string>>, maxLength: number): string | null {
-    const chars = [...content];
-    if (!chars.length || chars.length > maxLength) return null;
-    let mapped = '';
-    for (const ch of chars) {
-        const glyph = table[ch];
-        if (!glyph) return null;
-        mapped += glyph;
-    }
-    return mapped;
-}
-
-/**
- * 将数学符号格式化为清晰优雅的可读排版文本（避免直接将裸 LaTeX 源码如 `\theta_t` 当主标题）。
- * 例如：`\theta_t` -> `θₜ`、`\mathcal{L}_{\text{cal}}` -> `ℒ_cal`、`W_Q^{(l)}` -> `W_Q⁽ˡ⁾`。
- */
-export function formatPaperSymbolDisplay(displayText: string, displayLatex?: string): string {
-    const raw = (displayLatex?.trim() || displayText.trim()).replace(/^\$+|\$+$/gu, '').trim();
-    if (!raw) return '';
-
-    let current = raw;
-    current = current.replace(/\\mathcal\{([A-Z])\}/gu, (_, letter: string) => LATEX_MATHCAL_TO_UNICODE[letter]!);
-    current = current.replace(/\\mathbb\{([A-Z])\}/gu, (_, letter: string) => LATEX_MATHBB_TO_UNICODE[letter] ?? letter);
-
-    let previous = '';
-    while (current !== previous) {
-        previous = current;
-        current = current.replace(DISPLAY_UNWRAP_PATTERN, '$1');
-    }
-
-    current = replaceLatexCommands(current);
-    current = current.replace(/\\(hat|tilde|bar|overline|vec)\{([^{}]+)\}/gu, (_, kind: string, inner: string) => {
-        const mark = LATEX_ACCENT_COMBINING[kind]!;
-        return `${inner.trim()}${mark}`;
-    });
-
-    current = current.replace(/_(?:\{([^{}]+)\}|([A-Za-z0-9α-ωΑ-Ω]))/gu, (_, braced?: string, single?: string) => {
-        const content = (braced ?? single)!.replace(/\s+/gu, '');
-        return mapScriptChars(content, UNICODE_SUBSCRIPT_MAP, 4) ?? `_${content}`;
-    });
-
-    current = current.replace(/\^(?:\{([^{}]+)\}|([A-Za-z0-9*′']))/gu, (_, braced?: string, single?: string) => {
-        const content = (braced ?? single)!.replace(/\s+/gu, '');
-        return mapScriptChars(content, UNICODE_SUPERSCRIPT_MAP, 6) ?? `^${content}`;
-    });
-
-    return current.replace(/[{}]/gu, '').replace(/\s+/gu, '');
-}
-
-function stripMathFormatting(raw: string): string {
-    let current = raw.replace(/^\$+|\$+$/gu, '').trim();
-    let previous = '';
-    while (current !== previous) {
-        previous = current;
-        current = current.replace(MATH_DECORATION_PATTERN, '$1');
-    }
-    return replaceLatexCommands(current).replace(/\s+/gu, '');
-}
-
 /** 将 LaTeX 或 Unicode 数学符号归一化为唯一键、可读展示文本、原子基底与子符号列表。 */
 export function normalizeSymbolKey(raw: string): NormalizedPaperSymbol | null {
+    // 步骤 1：剥离外层美元符号并校验非空与总长度预算。
     const trimmed = raw.replace(/^\$+|\$+$/gu, '').trim();
     if (!trimmed || trimmed.length > 48) return null;
     const normalized = stripMathFormatting(trimmed);
     if (!normalized) return null;
 
-    // 拆解基底与上下标：如 W_Q^{(l)} -> base "W", parts ["W", "Q", "l"]
+    // 步骤 2：拆解基底与上下标（如 W_Q^{(l)} -> base "W", parts ["W", "Q", "l"]）。
     const strippedBraces = normalized.replace(/[{}()]/gu, '');
     const segments = strippedBraces.split(/[_^]/u).filter(Boolean);
     if (!segments.length) return null;
-
     const baseSymbol = segments[0];
     if (baseSymbol.length > 3 || (baseSymbol.length === 1 && STOP_SINGLE_LETTERS.has(baseSymbol) && segments.length === 1)) {
         return null;
     }
     if (!/^[A-Za-zα-ωΑ-Ω]$/u.test(baseSymbol)) return null;
 
+    // 步骤 3：收集去重子成分并组装规范化符号描述对象。
     const parts: string[] = [];
     for (const seg of segments) {
         for (const piece of seg.split(/[,+-]/u).filter(Boolean)) {
             if (!parts.includes(piece)) parts.push(piece);
         }
     }
-
     const canonicalKey = normalized.replace(/[{}]/gu, '');
     const displayLatex = trimmed.includes('\\') || /[_^]/u.test(trimmed) ? trimmed : undefined;
     return {
@@ -242,6 +86,7 @@ export function normalizeSymbolKey(raw: string): NormalizedPaperSymbol | null {
     };
 }
 
+/** 按中英文句末标点与换行切分句子并记录其在段落中的精确字符偏移。 */
 function splitSentences(text: string): Array<{sentence: string; offset: number}> {
     const results: Array<{sentence: string; offset: number}> = [];
     const matcher = /[^.!?。！？\n]+(?:[.!?。！？]+|$)/gu;
@@ -254,6 +99,7 @@ function splitSentences(text: string): Array<{sentence: string; offset: number}>
     return results;
 }
 
+/** 在单个句子内执行一组符号定义正则模板并将去重候选追加至输出列表。 */
 function collectPatternDefinitions(
     sentence: string,
     offset: number,
@@ -266,16 +112,19 @@ function collectPatternDefinitions(
     seenInSentence: Set<string>,
     output: ExtractedSymbolDefinition[],
 ): void {
+    // 步骤 1：逐模板扫描当前句子中的符号定义匹配。
     for (const pattern of patterns) {
         pattern.lastIndex = 0;
         for (const match of sentence.matchAll(pattern)) {
+            // 步骤 2：归一化符号并过滤句内重复与单小写字母启发式误报。
             const rawToken = match[1];
             const expansion = match[2].trim();
             const normalized = normalizeSymbolKey(rawToken);
             if (!normalized || seenInSentence.has(normalized.canonicalKey)) continue;
-            // 单字母普通词需带上下标、希腊字母、LaTeX 或显式定义语境。
             if (confidence === 'heuristic' && /^[a-z]$/u.test(normalized.canonicalKey)) continue;
             seenInSentence.add(normalized.canonicalKey);
+
+            // 步骤 3：计算原文偏移并写入候选定义记录。
             const tokenOffset = match[0].indexOf(rawToken);
             const charStart = offset + match.index + tokenOffset;
             const charEnd = charStart + rawToken.length;
@@ -327,6 +176,7 @@ export type SymbolOccurrenceMatcher = (text: string) => SymbolOccurrenceSpan[];
 export function createSymbolOccurrenceMatcher(
     knownSymbols: ReadonlyMap<string, Pick<PaperSymbolDefinition, 'canonicalKey' | 'displayLatex'>>,
 ): SymbolOccurrenceMatcher {
+    // 步骤 1：按规范键长度降序登记符号规范键与 LaTeX 原始写法。
     const ordered = [...knownSymbols.values()].sort((a, b) => b.canonicalKey.length - a.canonicalKey.length);
     const tokenToCanonical = new Map<string, string>();
     const tokens: Array<{token: string; order: number}> = [];
@@ -337,13 +187,13 @@ export function createSymbolOccurrenceMatcher(
         tokenToCanonical.set(token, canonicalKey);
         tokens.push({token, order: order++});
     };
-
     for (const entry of ordered) {
         registerToken(entry.canonicalKey, entry.canonicalKey);
         if (entry.displayLatex) registerToken(entry.displayLatex, entry.canonicalKey);
     }
-
     if (!tokens.length) return () => [];
+
+    // 步骤 2：按 token 长度降序编译单一联合正则（纯 ASCII 词附带整词边界断言）。
     tokens.sort((left, right) => right.token.length - left.token.length || left.order - right.order);
     const pattern = new RegExp(
         tokens.map(({token}) => {
@@ -355,6 +205,7 @@ export function createSymbolOccurrenceMatcher(
         'gu',
     );
 
+    // 步骤 3：返回复用预编译正则的文本出现区间扫描函数。
     return (text: string): SymbolOccurrenceSpan[] => {
         if (!text) return [];
         const spans: SymbolOccurrenceSpan[] = [];

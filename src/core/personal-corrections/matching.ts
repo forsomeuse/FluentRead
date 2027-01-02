@@ -1,10 +1,9 @@
 /**
  * @file src/core/personal-corrections/matching.ts
- * 文件职责：按明确范围、语言和语境查找个人校订，并生成网页、文档与视频通用的规范材料摘要标识，不让相似句自动替换。
- * 主要内容：提供网页地址、文档内容指纹与视频规范身份的 SHA-256 材料标识构造（统一匹配 /^material-[a-f0-9]{64}$/ 以兼容云同步），从可信页面 URL 推导视频规范身份；按状态惰性建立 WeakMap 作用域与倒排词元索引，执行单条与有界批量精确匹配（精确查询 O(1) 命中、冲突译法要求审阅，近似匹配保留严格 0.68 Dice 阈值与原序稳定排序）。
+ * 文件职责：按明确范围、语言和语境查找个人校订，并维护惰性 WeakMap 作用域与倒排词元索引，不让相似句自动替换。
+ * 主要内容：按状态建立精确哈希表与按需构建的倒排词元索引，执行单条与有界批量匹配（精确查询 O(1) 命中、冲突译法要求审阅，近似匹配保留严格 0.68 Dice 阈值与原序稳定排序），同时重导出 `materialId.ts` 的材料标识构造方法。
  * 模块边界：纯算法只消费传入状态与字符串，不读浏览器、不接触持久存储、也不写入公共翻译缓存。
  */
-import {sha256Hex} from '@/src/shared/function/sha256';
 import {
     PersonalCorrectionError,
     validateCorrectionQuery,
@@ -13,6 +12,13 @@ import {
     type PersonalCorrectionRecord,
     type PersonalCorrectionState,
 } from './model';
+
+export {
+    canonicalVideoIdentityFromUrl,
+    createDocumentMaterialId,
+    createMaterialId,
+    createVideoMaterialId,
+} from './materialId';
 
 export const PERSONAL_CORRECTION_LOOKUP_BATCH_LIMIT = 512;
 
@@ -70,101 +76,39 @@ const SIMILARITY_THRESHOLD = 0.68;
 const MAX_SUGGESTIONS = 5;
 const stateIndexCache = new WeakMap<PersonalCorrectionState, StateIndex>();
 
-export function createMaterialId(address: string): string {
-    let url: URL;
-    try {url = new URL(address);} catch {throw new PersonalCorrectionError('材料地址无效');}
-    if (!['https:', 'http:', 'file:'].includes(url.protocol)) throw new PersonalCorrectionError('材料地址无效');
-    url.username = ''; url.password = '';
-    return `material-${sha256Hex(url.href)}`;
-}
-
-/** 文档材料标识基于内容指纹，使用 document: 命名空间隔离网页与视频摘要，同时保持既有 material-<64hex> 协议。 */
-export function createDocumentMaterialId(fingerprint: string): string {
-    if (typeof fingerprint !== 'string') throw new PersonalCorrectionError('文档材料标识无效');
-    const normalized = fingerprint.trim();
-    if (!normalized || normalized.length > 512) throw new PersonalCorrectionError('文档材料标识无效');
-    return `material-${sha256Hex(`document:${normalized}`)}`;
-}
-
-/** 视频材料标识基于规范视频身份，使用 video: 命名空间避免与普通网页地址冲突，并与云同步正则完全兼容。 */
-export function createVideoMaterialId(canonicalIdentity: string): string {
-    if (typeof canonicalIdentity !== 'string') throw new PersonalCorrectionError('视频材料标识无效');
-    const normalized = canonicalIdentity.trim();
-    if (!normalized || normalized.length > 2048) throw new PersonalCorrectionError('视频材料标识无效');
-    return `material-${sha256Hex(`video:${normalized}`)}`;
-}
-
-const YOUTUBE_HOSTS = new Set(['youtube.com', 'www.youtube.com', 'm.youtube.com', 'music.youtube.com']);
-const BILIBILI_HOSTS = new Set(['bilibili.com', 'www.bilibili.com', 'm.bilibili.com']);
-const X_HOSTS = new Set(['x.com', 'www.x.com', 'twitter.com', 'www.twitter.com', 'mobile.twitter.com']);
-const YOUTUBE_PATH_ID_RE = /^\/(?:shorts|embed|live)\/([^/]+)\/?$/u;
-const YOUTUBE_ID_RE = /^[a-zA-Z0-9_-]{11}$/u;
-const BILIBILI_VIDEO_RE = /^\/video\/(BV[0-9A-Za-z]{10}|av\d+)\/?$/iu;
-const BILIBILI_PAGE_RE = /^[1-9]\d*$/u;
-const BILIBILI_BANGUMI_RE = /^\/bangumi\/play\/((?:ep|ss)\d+)\/?$/iu;
-const X_STATUS_RE = /^\/([a-zA-Z0-9_]{1,15})\/status\/(\d+)(\/video\/[1-9]\d*)?\/?$/u;
-
-/** 从可信页面 URL 推导服务端与客户端一致的规范视频身份，剥离追踪参数、时间戳与登录凭据。 */
-export function canonicalVideoIdentityFromUrl(address: string): string | null {
-    let url: URL;
-    try {url = new URL(address);} catch {return null;}
-    if (url.protocol !== 'https:' && url.protocol !== 'http:') return null;
-    if (url.username || url.password) {url.username = ''; url.password = '';}
-    const host = url.hostname.toLowerCase();
-    if (host === 'youtu.be' || YOUTUBE_HOSTS.has(host)) {
-        const id = host === 'youtu.be'
-            ? url.pathname.slice(1).split('/')[0]
-            : url.pathname === '/watch'
-                ? url.searchParams.get('v')
-                : YOUTUBE_PATH_ID_RE.exec(url.pathname)?.[1] ?? null;
-        return id && YOUTUBE_ID_RE.test(id) ? `https://www.youtube.com/watch?v=${id}` : null;
-    }
-    if (BILIBILI_HOSTS.has(host)) {
-        const videoMatch = BILIBILI_VIDEO_RE.exec(url.pathname);
-        if (videoMatch) {
-            const pageParam = url.searchParams.get('p');
-            const part = pageParam && BILIBILI_PAGE_RE.test(pageParam) && pageParam !== '1' ? `?p=${pageParam}` : '';
-            return `https://www.bilibili.com/video/${videoMatch[1]}${part}`;
-        }
-        const bangumiMatch = BILIBILI_BANGUMI_RE.exec(url.pathname);
-        if (bangumiMatch) return `https://www.bilibili.com/bangumi/play/${bangumiMatch[1]}`;
-        return null;
-    }
-    if (X_HOSTS.has(host)) {
-        const status = X_STATUS_RE.exec(url.pathname);
-        return status ? `https://x.com/${status[1]}/status/${status[2]}${status[3] ?? ''}` : null;
-    }
-    url.hash = '';
-    return url.href;
-}
-
 const nonAsciiPattern = /[^\x00-\x7F]/;
 const asciiTokenPattern = /[a-z0-9]+/g;
 const unicodeTokenPattern = /[\p{L}\p{N}]+/gu;
 
+/** 将前 2000 字符归一化为小写词元集合，纯 ASCII 文本走轻量正则以提升热路径吞吐。 */
 function tokens(value: string): Set<string> {
     const lower = value.slice(0, 2000).toLowerCase();
     const pattern = nonAsciiPattern.test(lower) ? unicodeTokenPattern : asciiTokenPattern;
     return new Set(lower.match(pattern) || []);
 }
 
+/** 构造以空字符分隔的作用域分桶键，隔离语言、范围与语境。 */
 function bucketKey(sourceLanguage: string, targetLanguage: string, scopeKind: string, scopeId: string, context: string): string {
     return `${sourceLanguage}\0${targetLanguage}\0${scopeKind}\0${scopeId}\0${context}`;
 }
 
+/** 根据 Dice 相似度阈值、查询词元数和桶内最小条目词元数计算剪枝所需的最小重合词元数。 */
 function requiredOverlap(threshold: number, querySize: number, minSize: number): number {
     const byMinSize = Math.ceil((threshold * (minSize + querySize)) / 2 - 1e-12);
     const bySelfSize = Math.ceil((threshold * querySize) / (2 - threshold) - 1e-12);
     return Math.max(byMinSize, bySelfSize);
 }
 
+/** 比较两候选的推荐优先级：依次按相似度降序、修订号降序、原始录入序号升序裁决。 */
 function isBetterCandidate(left: ScoredCandidate, right: ScoredCandidate): boolean {
     if (left.score !== right.score) return left.score > right.score;
     if (left.entry.revision !== right.entry.revision) return left.entry.revision > right.entry.revision;
     return left.order < right.order;
 }
 
+/** 将候选条目按序插入定长前 MAX_SUGGESTIONS 推荐列表，保持有序且不产生额外数组分配。 */
 function insertTopSuggestion(top: ScoredCandidate[], candidate: ScoredCandidate): void {
+    // 步骤 1：已满时先淘汰劣于末尾阈值的候选。
     let pos = top.length;
     if (pos === MAX_SUGGESTIONS && !isBetterCandidate(candidate, top[MAX_SUGGESTIONS - 1]!)) return;
     if (pos < MAX_SUGGESTIONS) top.push(candidate);
@@ -172,6 +116,7 @@ function insertTopSuggestion(top: ScoredCandidate[], candidate: ScoredCandidate)
         pos = MAX_SUGGESTIONS - 1;
         top[pos] = candidate;
     }
+    // 步骤 2：向头部冒泡至满足全序的位置。
     while (pos > 0 && isBetterCandidate(candidate, top[pos - 1]!)) {
         top[pos] = top[pos - 1]!;
         top[pos - 1] = candidate;
@@ -179,9 +124,11 @@ function insertTopSuggestion(top: ScoredCandidate[], candidate: ScoredCandidate)
     }
 }
 
+/** 在首次执行近似推荐查询时惰性构建桶内倒排词元索引与复用标记数组。 */
 function ensureBucketInvertedIndex(bucket: ScopeBucket): void {
     if (bucket.invertedBuilt) return;
     bucket.invertedBuilt = true;
+    // 步骤 1：遍历桶内全部条目，为词元分配紧凑整数 ID 并追加倒排表。
     const {indexed, tokenToId, postingsById} = bucket;
     for (let slot = 0; slot < indexed.length; slot += 1) {
         const item = indexed[slot]!;
@@ -204,16 +151,20 @@ function ensureBucketInvertedIndex(bucket: ScopeBucket): void {
         item.tokenStrings = tokenStrings;
         if (tokenIds.length > 0 && tokenIds.length < bucket.minSize) bucket.minSize = tokenIds.length;
     }
+    // 步骤 2：按条目数与词元数预分配近似查询复用的位标记数组。
     bucket.seen = new Uint8Array(indexed.length);
     bucket.inQuery = new Uint8Array(postingsById.length);
 }
 
+/** 构建单个校订状态的材料归属表、作用域分桶与精确匹配哈希表，并记录可变快照供失效校验。 */
 function buildStateIndex(state: PersonalCorrectionState): StateIndex {
+    // 步骤 1：反向遍历成员关系，保持先入材料归属与原顺序语义一致。
     const materialToProject = new Map<string, string>();
     for (let i = state.memberships.length - 1; i >= 0; i -= 1) {
         const membership = state.memberships[i]!;
         materialToProject.set(membership.materialId, membership.projectId);
     }
+    // 步骤 2：按语言/范围/语境分桶建立精确查询映射与顺序数组。
     const buckets = new Map<string, ScopeBucket>();
     for (let order = 0; order < state.entries.length; order += 1) {
         const entry = state.entries[order]!;
@@ -238,6 +189,7 @@ function buildStateIndex(state: PersonalCorrectionState): StateIndex {
         if (exactList) exactList.push(item);
         else bucket.exactBySource.set(entry.source, [item]);
     }
+    // 步骤 3：仅在状态及内部元素全部冻结时跳过字段级快照，防止外部原地修改导致脏缓存。
     const frozen = Object.isFrozen(state)
         && Object.isFrozen(state.entries)
         && Object.isFrozen(state.memberships)
@@ -263,7 +215,9 @@ function buildStateIndex(state: PersonalCorrectionState): StateIndex {
     };
 }
 
+/** 校验已缓存的可变状态索引是否仍与当前状态引用及关键字段完全一致。 */
 function isStateIndexCurrent(cached: StateIndex, state: PersonalCorrectionState): boolean {
+    // 步骤 1：深度冻结状态永不变更，快速检查修订号与数组长度。
     if (cached.frozen) return true;
     if (
         cached.revision !== state.revision
@@ -272,6 +226,7 @@ function isStateIndexCurrent(cached: StateIndex, state: PersonalCorrectionState)
     ) {
         return false;
     }
+    // 步骤 2：逐项比对成员归属与条目关键字段，防止原地修改逃逸缓存。
     for (let i = 0; i < state.memberships.length; i += 1) {
         const current = state.memberships[i]!;
         const snapshot = cached.memberships[i]!;
@@ -297,6 +252,7 @@ function isStateIndexCurrent(cached: StateIndex, state: PersonalCorrectionState)
     return true;
 }
 
+/** 获取或按需重建指定个人校订状态的 WeakMap 缓存索引。 */
 function getStateIndex(state: PersonalCorrectionState): StateIndex {
     const cached = stateIndexCache.get(state);
     if (cached && isStateIndexCurrent(cached, state)) return cached;
@@ -305,11 +261,13 @@ function getStateIndex(state: PersonalCorrectionState): StateIndex {
     return built;
 }
 
+/** 基于预建索引执行单条精确匹配、冲突隔离与可选倒排 Dice 近似推荐。 */
 function lookupWithIndex(
     index: StateIndex,
     query: CorrectionQuery,
     options?: PersonalCorrectionLookupOptions,
 ): PersonalCorrectionLookup {
+    // 步骤 1：定位当前材料及所属项目的作用域分桶。
     const projectId = index.materialToProject.get(query.materialId);
     const buckets: ScopeBucket[] = [];
     const materialBucket = index.buckets.get(bucketKey(query.sourceLanguage, query.targetLanguage, 'material', query.materialId, query.context));
@@ -320,6 +278,7 @@ function lookupWithIndex(
     }
     if (!buckets.length) return {exact: undefined, suggestions: [], conflicts: []};
 
+    // 步骤 2：收集精确匹配条目并判定冲突；存在多种译法时拒绝自动选择。
     const exactItems: IndexedCorrectionEntry[] = [];
     for (const bucket of buckets) {
         const found = bucket.exactBySource.get(query.source);
@@ -341,6 +300,7 @@ function lookupWithIndex(
     const selected = conflicts.length ? undefined : exact.find(entry => entry.scope.kind === 'material') || exact[0];
     if (options?.exactOnly) return {exact: selected, suggestions: [], conflicts};
 
+    // 步骤 3：按需构建倒排索引，利用长度与最小重合词元上界剪枝计算 Dice 近似建议。
     for (const bucket of buckets) ensureBucketInvertedIndex(bucket);
     const queryTokenList = exactItems.length ? exactItems[0]!.tokenStrings! : [...tokens(query.source)];
     const querySize = queryTokenList.length;
@@ -399,6 +359,7 @@ function lookupWithIndex(
     return {exact: selected, suggestions: top.map(candidate => candidate.entry), conflicts};
 }
 
+/** 查询单条个人校订，返回唯一精确命中、冲突集合以及按 Dice 阈值筛选的近似建议。 */
 export function lookupPersonalCorrection(
     state: PersonalCorrectionState,
     value: CorrectionQuery,
@@ -415,10 +376,12 @@ export function lookupPersonalCorrectionBatch(
     queries: readonly CorrectionQuery[],
     options?: PersonalCorrectionLookupOptions,
 ): PersonalCorrectionLookup[] {
+    // 步骤 1：校验批量数量上限并归一化全部查询参数。
     if (!Array.isArray(queries) || queries.length > PERSONAL_CORRECTION_LOOKUP_BATCH_LIMIT) {
         throw new PersonalCorrectionError(`批量校订查询最多支持 ${PERSONAL_CORRECTION_LOOKUP_BATCH_LIMIT} 条`);
     }
     const validated = queries.map(validateCorrectionQuery);
+    // 步骤 2：空状态直接返回空结果，否则复用同一份状态索引逐条查询。
     if (state.entries.length === 0) {
         return validated.map(() => ({exact: undefined, suggestions: [], conflicts: []}));
     }

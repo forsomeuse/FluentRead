@@ -23,10 +23,12 @@ export function hasSufficientStorage(
     requiredBytes: number,
     reserveBytes = DEFAULT_STORAGE_RESERVE_BYTES,
 ): boolean {
+    // 步骤 1：所需空间无效或浏览器未提供有效配额时保守放行。
     if (!Number.isFinite(requiredBytes) || requiredBytes <= 0) return true;
     if (!quota || typeof quota.quota !== 'number' || !Number.isFinite(quota.quota) || quota.quota <= 0) {
         return true;
     }
+    // 步骤 2：归一化已用空间与安全余量，校验剩余空间是否覆盖目标下载。
     const usage = typeof quota.usage === 'number' && Number.isFinite(quota.usage) && quota.usage > 0
         ? quota.usage
         : 0;
@@ -40,6 +42,7 @@ export function summarizeEdgeStorage(
     items: readonly EdgeModelInventoryItem[],
     estimate?: StorageEstimateLike | null,
 ): EdgeStorageQuota {
+    // 步骤 1：初始化各端侧引擎占用累加桶并汇总每项模型的有效字节数。
     const byEngine: Record<EdgeEngineId, number> = {
         'local-translation': 0,
         'local-ocr': 0,
@@ -61,6 +64,7 @@ export function summarizeEdgeStorage(
         }
     }
 
+    // 步骤 2：结合浏览器配额估算计算总配额、已用、可用字节与占用比例。
     const hasQuota = typeof estimate?.quota === 'number' && Number.isFinite(estimate.quota) && estimate.quota > 0;
     const quotaBytes = hasQuota ? estimate!.quota! : null;
     const usageBytes = typeof estimate?.usage === 'number' && Number.isFinite(estimate.usage) && estimate.usage >= 0

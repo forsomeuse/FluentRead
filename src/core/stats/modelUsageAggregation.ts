@@ -63,6 +63,7 @@ export function normalizeModelUsageFilter(value?: Partial<ModelUsageFilter>): Mo
 
 /** 把 19 元模型用量元组转换为精简无损的 ModelUsageSummary。 */
 export function tupleToModelUsageSummary(tuple: readonly number[]): ModelUsageSummary {
+    // 步骤 1：解包请求总数、结果状态与总耗时。
     const requestCount = tuple[USAGE_TUPLE.REQ] ?? 0;
     const completed = tuple[USAGE_TUPLE.OK] ?? 0;
     const errorCount = tuple[USAGE_TUPLE.ERR] ?? 0;
@@ -71,6 +72,7 @@ export function tupleToModelUsageSummary(tuple: readonly number[]): ModelUsageSu
     const failed = errorCount + timeoutCount + cancelledCount;
     const durationMs = tuple[USAGE_TUPLE.DUR_MS] ?? 0;
 
+    // 步骤 2：解包 Token 用量、缓存命中明细及未知缓存差额。
     const reportedRequestCount = tuple[USAGE_TUPLE.REPORTED_REQ] ?? 0;
     const unreportedRequestCount = Math.max(0, requestCount - reportedRequestCount);
     const inputTokens = tuple[USAGE_TUPLE.IN_TOK] ?? 0;
@@ -88,6 +90,7 @@ export function tupleToModelUsageSummary(tuple: readonly number[]): ModelUsageSu
     const unknownCacheInputTokens = Math.max(0, inputTokens - cacheEligibleInputTokens);
     const otherTokens = Math.max(0, totalTokens - inputTokens - outputTokens);
 
+    // 步骤 3：计算成功率、缓存命中率、平均耗时与加权输出速度。
     const speedSampleCount = tuple[USAGE_TUPLE.SPEED_REQ] ?? 0;
     const speedDurMs = tuple[USAGE_TUPLE.SPEED_DUR_MS] ?? 0;
     const speedOutTok = tuple[USAGE_TUPLE.SPEED_OUT_TOK] ?? 0;
@@ -155,6 +158,7 @@ function rollupBucketKey(rollup: AnyPackedModelUsageRollup): number {
     return 'h' in rollup ? rollup.h : rollup.d;
 }
 
+/** 判断汇总记录是否命中当前服务与模型筛选条件。 */
 function matchesDimension(rollup: AnyPackedModelUsageRollup, filter: ModelUsageFilter): boolean {
     if (filter.serviceId && rollup.s !== filter.serviceId) return false;
     return !filter.model || rollup.m === filter.model;
@@ -162,6 +166,7 @@ function matchesDimension(rollup: AnyPackedModelUsageRollup, filter: ModelUsageF
 
 /** 单次扫描紧凑汇总生成精简模型用量快照。 */
 export function buildModelUsageSnapshot(input: ModelUsageSnapshotInput): ModelUsageSnapshot {
+    // 步骤 1：归一化筛选条件并构造时间轴与合法桶键集合。
     const updatedAt = input.now ?? Date.now();
     const filter = normalizeModelUsageFilter(input.filter);
     const axis = filter.range === 'today'
@@ -170,6 +175,7 @@ export function buildModelUsageSnapshot(input: ModelUsageSnapshotInput): ModelUs
     const validBucketKeys = new Set<number>();
     for (let i = 0; i < axis.length; i += 1) validBucketKeys.add(axis[i]!.bucketKey);
 
+    // 步骤 2：单遍扫描全部汇总元组，累计总览、时间线分桶、模型分布与可用维度。
     const overallTuple = createEmptyUsageTuple();
     const timelineBuckets = new Map<number, PackedModelUsageTuple>();
     const modelGroups = new Map<string, {serviceId: string; model: string; tuple: PackedModelUsageTuple}>();
@@ -201,6 +207,7 @@ export function buildModelUsageSnapshot(input: ModelUsageSnapshotInput): ModelUs
         else modelGroups.set(groupKey, {serviceId: rollup.s, model: rollup.m, tuple: cloneUsageTuple(rollup.v)});
     }
 
+    // 步骤 3：组装总览指标、时间线序列与按 Token/请求占比排序的模型分布表。
     const summary = tupleToModelUsageSummary(overallTuple);
     const timeline: ModelUsageTimelinePoint[] = axis.map((slot) => {
         const tuple = timelineBuckets.get(slot.bucketKey);
@@ -256,6 +263,7 @@ export function buildModelUsageSnapshot(input: ModelUsageSnapshotInput): ModelUs
         || STATS_LOCALE_COLLATOR.compare(left.model, right.model)
     ));
 
+    // 步骤 4：整理可用服务/模型筛选维度并输出快照。
     const dimensions = modelsByService
         ? finalizeServiceModelDimensions(modelsByService)
         : input.dimensions!.map((dimension) => ({serviceId: dimension.serviceId, models: [...dimension.models]}));

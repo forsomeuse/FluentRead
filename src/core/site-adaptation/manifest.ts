@@ -84,8 +84,11 @@ const ISO_TIMESTAMP_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/u
 const MAX_MANIFEST_DIFFS = 64;
 const MAX_REVOKED_REVISIONS = 128;
 
+/** 仅读取白名单数据描述符属性，拦截 Symbol 键、原型污染键与访问器。 */
 function readAllowedRecord(value: unknown, allowedKeys: readonly string[]): Record<string, unknown> | null {
+    // 步骤 1：拒绝非普通对象与带 Symbol 键的输入。
     if (!isPlainRecord(value) || Object.getOwnPropertySymbols(value).length > 0) return null;
+    // 步骤 2：逐键校验白名单与数据属性描述符后返回干净副本。
     const result: Record<string, unknown> = {};
     for (const key of Object.getOwnPropertyNames(value)) {
         if (DANGEROUS_KEYS.has(key) || !allowedKeys.includes(key)) return null;
@@ -96,6 +99,7 @@ function readAllowedRecord(value: unknown, allowedKeys: readonly string[]): Reco
     return result;
 }
 
+/** 严格校验规范 Base64 字符串（拒绝非规范重编码）并解码为字节数组。 */
 function readCanonicalBase64(value: unknown, maxLength: number): Uint8Array<ArrayBuffer> | null {
     if (typeof value !== 'string' || !value.length || value.length > maxLength
         || value.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/u.test(value)) {
@@ -119,7 +123,9 @@ export function isSha256Hex(value: unknown): value is string {
 
 /** 比较四段式数字扩展版本号，判断当前版本是否满足最低版本门槛。 */
 export function isCompatibleExtensionVersion(current: string, minimum: string): boolean {
+    // 步骤 1：校验两个版本号均满足 2–4 段纯数字格式。
     if (!VERSION_PATTERN.test(current) || !VERSION_PATTERN.test(minimum)) return false;
+    // 步骤 2：逐段补零比较数值大小，遇到首个不等段即返回判定结果。
     const running = current.split('.').map(Number);
     const required = minimum.split('.').map(Number);
     for (let index = 0; index < 4; index += 1) {
@@ -129,9 +135,12 @@ export function isCompatibleExtensionVersion(current: string, minimum: string): 
     return true;
 }
 
+/** 解析并校验 Manifest v2 中的单个规则包工件（相对路径、SHA-256 与字节长度范围）。 */
 function parseArtifact(value: unknown, allowedKeys: readonly string[]): SiteRuleManifestArtifact | null {
+    // 步骤 1：按白名单提取工件字段。
     const data = readAllowedRecord(value, allowedKeys);
     if (!data) return null;
+    // 步骤 2：校验相对路径安全正则、SHA-256 摘要以及规则包字节上下限。
     if (!isSafeManifestArtifactPath(data.path)
         || !isSha256Hex(data.sha256)
         || typeof data.byteLength !== 'number'
@@ -149,6 +158,7 @@ function parseArtifact(value: unknown, allowedKeys: readonly string[]): SiteRule
 
 /** 严格按白名单解析 Manifest v2 载荷对象，拒绝任意未知键、非法路径或非单调修订号。 */
 export function parseSiteRuleManifestPayload(value: unknown): SiteRuleManifestPayload | null {
+    // 步骤 1：按白名单读取顶层字段并校验渠道、版本号、时间戳与扩展版本门槛。
     const data = readAllowedRecord(value, [
         'channel',
         'revision',
@@ -178,6 +188,7 @@ export function parseSiteRuleManifestPayload(value: unknown): SiteRuleManifestPa
         return null;
     }
 
+    // 步骤 2：校验 fullPack 与全部 diffs 工件路径前缀及唯一基线版本号。
     const fullPack = parseArtifact(data.fullPack, ['path', 'sha256', 'byteLength']);
     if (!fullPack || !fullPack.path.startsWith('full/')) return null;
 
@@ -199,6 +210,7 @@ export function parseSiteRuleManifestPayload(value: unknown): SiteRuleManifestPa
         diffs.push({fromRevision, ...artifact});
     }
 
+    // 步骤 3：校验可选的紧急禁用规则 ID 与撤销修订号集合。
     const payload: SiteRuleManifestPayload = {
         channel: data.channel,
         revision: data.revision,
@@ -245,6 +257,7 @@ export async function verifySignedSiteRuleManifest(
     extensionVersion: string,
     subtle: SubtleCrypto | null | undefined = globalThis.crypto?.subtle,
 ): Promise<VerifiedSiteRuleManifest | null> {
+    // 步骤 1：校验 WebCrypto 可用性、信封体积上限并按白名单解析外层信封字段。
     if (!subtle || typeof envelope !== 'string' || !envelope.length || envelope.length > SITE_RULE_MANIFEST_MAX_BYTES) {
         return null;
     }
@@ -266,6 +279,7 @@ export async function verifySignedSiteRuleManifest(
         || !KEY_ID_PATTERN.test(fields.keyId)) {
         return null;
     }
+    // 步骤 2：匹配受信 keyId 公钥并规范解码 64 字节 ECDSA 签名与 SPKI 公钥。
     const trustedPublicKey = Object.hasOwn(trustedPublicKeys, fields.keyId)
         ? trustedPublicKeys[fields.keyId]
         : undefined;
@@ -275,6 +289,7 @@ export async function verifySignedSiteRuleManifest(
     const publicKeyBytes = readCanonicalBase64(trustedPublicKey, 256);
     if (signature?.byteLength !== 64 || !publicKeyBytes) return null;
 
+    // 步骤 3：导入公钥验签域分隔载荷，再解析载荷结构并检查扩展最低版本门槛。
     try {
         const key = await subtle.importKey('spki', publicKeyBytes, {name: 'ECDSA', namedCurve: 'P-256'}, false, ['verify']);
         const verified = await subtle.verify(
@@ -304,6 +319,7 @@ export function validateCommunitySubscriptionPack(
     value: unknown,
     protectedRuleIds: ReadonlySet<string>,
 ): CommunitySubscriptionValidationResult {
+    // 步骤 1：复用基础 schema 解析并校验规则数与总字节容量上限。
     const parsed = parseSiteRulePack(value);
     if (!parsed.ok) {
         return {ok: false, reason: `invalid-schema:${parsed.issues[0]!.path}`};
@@ -316,6 +332,7 @@ export function validateCommunitySubscriptionPack(
     if (byteLength > COMMUNITY_SUBSCRIPTION_LIMITS.maxBytes) {
         return {ok: false, reason: 'pack-too-large'};
     }
+    // 步骤 2：拒绝覆盖核心受保护规则、开启 allScopes 越权或声明单段宽泛主机名。
     for (const rule of pack.rules) {
         if (protectedRuleIds.has(rule.id)) {
             return {ok: false, reason: `protected-rule-override:${rule.id}`};
@@ -338,7 +355,9 @@ export function classifySubscriptionFetchError(
     error: unknown,
     browser: 'chrome' | 'edge' | 'firefox' | 'safari' | 'userscript',
 ): 'permission-required' | 'network-error' {
+    // 步骤 1：非 Safari 平台统一归类为普通网络错误。
     if (browser !== 'safari') return 'network-error';
+    // 步骤 2：检查 Safari 授权拒绝错误码、名称或提示文案以触发权限引导降级。
     const record = error && typeof error === 'object' ? error as Record<string, unknown> : {};
     const name = typeof record.name === 'string' ? record.name : '';
     const code = typeof record.code === 'string' ? record.code : '';

@@ -26,20 +26,24 @@ export function resolveExtensionAssetUrl(
     return resolved || new URL(path, typeof baseHref === 'function' ? baseHref() : baseHref).toString();
 }
 
+/** 创建标记为可重试 Worker 生命周期故障的异常对象。 */
 export function createWorkerLifecycleError(message: string): WorkerLifecycleError {
     const error = new Error(message) as WorkerLifecycleError;
     error.retryableWorkerFailure = true;
     return error;
 }
 
+/** 判断未知异常是否为可重建重试的 Worker 生命周期错误。 */
 export function isWorkerLifecycleError(error: unknown): error is WorkerLifecycleError {
     return error instanceof Error && (error as WorkerLifecycleError).retryableWorkerFailure === true;
 }
 
+/** 将未知错误值归一化为标准 Error 实例。 */
 export function toWorkerError(value: unknown, fallback: string): Error {
     return value instanceof Error ? value : new Error(typeof value === 'string' ? value : fallback);
 }
 
+/** 创建 name 为 AbortError 的 Worker 取消异常。 */
 export function createWorkerAbortError(message: string): Error {
     const error = new Error(message);
     error.name = 'AbortError';

@@ -1458,6 +1458,19 @@ describe('关系选择器属性依赖与影响范围分离', () => {
             expect(adapter.attributeDependencies).toBeNull();
         }
     });
+    it('引号属性内的字面量 :has( 不误触发关系选择器锚点提取，循环冻结规则包不会栈溢出', () => {
+        expect(getSiteRuleHasScopeAnchors({content: [{css: ['[data-expr=":has(span)"]', "div[title='a:has(b)']"]}]})).toEqual([]);
+        expect(getSiteRuleHasScopeAnchors({content: [{css: ['[data-expr=":has(a)"]:has(.real) p']}]})).toEqual(['[data-expr=":has(a)"]']);
+        expect(getSiteRuleHasScopeAnchors({content: [{css: ['[data-expr=":has(a)"]:has(+ .sib) p']}]})).toBeNull();
+        const cyclicPack = pack([rule({match: {hosts: ['cyclic.example.test']}})]) as SiteRulePack & {self?: unknown};
+        cyclicPack.self = cyclicPack;
+        Object.freeze(cyclicPack.rules[0]!.match.hosts);
+        Object.freeze(cyclicPack.rules[0]!.match);
+        Object.freeze(cyclicPack.rules[0]!);
+        Object.freeze(cyclicPack.rules);
+        Object.freeze(cyclicPack);
+        expect(matchSiteRulesForUrl(cyclicPack, new URL('https://cyclic.example.test/')).map(r => r.id)).toEqual(['example']);
+    });
 });
 
 // 预算队列只处理资格检查，不依赖具体网站、菜单名称或浏览器计时器。

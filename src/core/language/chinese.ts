@@ -20,6 +20,7 @@ export function normalizeChineseLanguageCode(value: string): string {
     return normalized === 'zh-Hans' || normalized === 'zh-Hant' ? normalized : trimmed;
 }
 
+/** 判断语言标签是否指向简体中文（Hans）或繁体中文（Hant），否则返回 undefined。 */
 export function getChineseScript(value: string): ChineseScript | undefined {
     const normalized = normalizeLanguageCode(value);
     if (normalized === 'zh-Hans') return 'Hans';

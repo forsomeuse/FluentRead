@@ -1,10 +1,11 @@
 /**
  * @file src/core/privacy/detect.ts
  * 文件职责：在本地识别文本中的结构化个人信息、凭据及用户指定的字面敏感词。
- * 主要内容：有界规则、卡号/身份证/IBAN 校验、带标签的密码与验证码识别，以及自定义词的 Aho-Corasick 单遍匹配；重叠区间取并集以避免部分泄漏。
+ * 主要内容：有界规则、卡号/身份证/IBAN 校验、带标签的密码与验证码识别，并委托 detectTrie.ts 完成自定义词 Aho-Corasick 单遍匹配；重叠区间取并集以避免部分泄漏。
  * 模块边界：不调用 NER 或云服务，不保存匹配文本，不接受用户正则；自由文本姓名/地址须用自定义词补充，不能把规则检测解释为完全识别。
  */
-import {MAX_PRIVACY_MATCHES, MAX_PRIVACY_TEXT_LENGTH, normalizePrivacyTerms, PrivacyProtectionError,
+import {getCompiledPrivacyTrie, matchCustomPrivacyTerms} from './detectTrie';
+import {MAX_PRIVACY_MATCHES, MAX_PRIVACY_TEXT_LENGTH, PrivacyProtectionError,
     type PrivacyCategory, type PrivacyProtectionPolicy} from './policy';
 
 export interface PrivacySpan {start: number; end: number; category: PrivacyCategory | 'custom'}
@@ -71,6 +72,7 @@ const NON_ASCII_WHITESPACE_CODES = new Set<number>([
     0x2028, 0x2029, 0x202F, 0x205F,
 ]);
 
+/** 根据冒号/等号前的中文尾字或英文双字母后缀判定可能命中的带标签规则位掩码。 */
 function classifyDelimiterLabel(scanned: string, delimIndex: number): number {
     for (let p = delimIndex - 1; p >= 0; p -= 1) {
         const prev = scanned.charCodeAt(p);
@@ -92,11 +94,15 @@ const CATEGORY_BIT: Record<PrivacyCategory, number> = {
     network: 32,
 };
 
+/** 校验候选银行卡号前缀与 Luhn 校验和。 */
 function luhn(value: string): boolean {
+    // 步骤 1：提取纯数字并过滤非法长度、全重复串与非发卡前缀。
     const digits = value.replace(/\D/gu, '');
     if (digits.length < 13 || digits.length > 19 || /^(\d)\1+$/u.test(digits)) return false;
     // 信用卡号需要常见发卡前缀；不能把恰好通过校验的年份/普通编号串当作卡号。
     if (!/^[3-6]/u.test(digits) && !(digits.length === 16 && Number(digits.slice(0, 4)) >= 2221 && Number(digits.slice(0, 4)) <= 2720)) return false;
+
+    // 步骤 2：自右向左执行 Luhn 加权求和并检查模 10 为 0。
     let sum = 0;
     for (let index = digits.length - 1, alternate = false; index >= 0; index--, alternate = !alternate) {
         let digit = Number(digits[index]);
@@ -106,6 +112,7 @@ function luhn(value: string): boolean {
     return sum % 10 === 0;
 }
 
+/** 校验 18 位中国居民身份证号的出生日期合法性与 ISO 7064 校验位。 */
 function chineseIdentity(value: string): boolean {
     const year = Number(value.slice(6, 10)), month = Number(value.slice(10, 12)), day = Number(value.slice(12, 14));
     const date = new Date(Date.UTC(year, month - 1, day));
@@ -114,6 +121,7 @@ function chineseIdentity(value: string): boolean {
     return '10X98765432'[weights.reduce((sum, weight, index) => sum + weight * Number(value[index]), 0) % 11] === value[17].toUpperCase();
 }
 
+/** 校验 IBAN 国际银行账号的 MOD-97 校验和。 */
 function iban(value: string): boolean {
     const compact = value.replace(/ /gu, '').toUpperCase();
     // 调用规则已将紧凑长度限定为 15–34 字符。
@@ -149,11 +157,15 @@ const rules: readonly Rule[] = [
 const pemBeginPattern = /-----BEGIN (?:[A-Z0-9]+ )?PRIVATE KEY-----/gu;
 const selectedRulesByMask = new Map<number, readonly Rule[]>();
 
+/** 根据启用类别位掩码缓存并筛选待执行的正则规则集合。 */
 function getSelectedRules(categories: readonly PrivacyCategory[]): {selectedRules: readonly Rule[]; hasSecret: boolean} {
+    // 步骤 1：将启用类别合并为位掩码。
     let mask = 0;
     for (let index = 0; index < categories.length; index++) {
         mask |= CATEGORY_BIT[categories[index]];
     }
+
+    // 步骤 2：命中缓存时直接复用，否则按掩码过滤并缓存规则列表。
     let selectedRules = selectedRulesByMask.get(mask);
     if (!selectedRules) {
         selectedRules = rules.filter(rule => (mask & CATEGORY_BIT[rule.category]) !== 0);
@@ -162,75 +174,14 @@ function getSelectedRules(categories: readonly PrivacyCategory[]): {selectedRule
     return {selectedRules, hasSecret: (mask & CATEGORY_BIT.secret) !== 0};
 }
 
-interface TrieNode {next: Map<number, number>; singleCode: number; singleNext: number; fail: number; longest: number}
-interface CompiledTrie {nodes: TrieNode[]; rootAscii: Int32Array; rootNonAsciiMask: Uint8Array}
-interface CachedTrieEntry {frozen: boolean; snapshot: readonly string[]; trie: CompiledTrie | undefined}
-
-const compiledTrieByInput = new WeakMap<readonly string[], CachedTrieEntry>();
-
-function sameStringList(left: readonly string[], right: readonly string[]): boolean {
-    if (left.length !== right.length) return false;
-    for (let index = 0; index < left.length; index++) {
-        if (left[index] !== right[index]) return false;
-    }
-    return true;
-}
-
-function compileTerms(terms: readonly string[]): CompiledTrie {
-    const nodes: TrieNode[] = [{next: new Map(), singleCode: -1, singleNext: 0, fail: 0, longest: 0}];
-    for (const term of terms) {
-        let state = 0;
-        // 与 JS 字符串偏移一致，按 UTF-16 单元建立自动机，保留 emoji 的完整词条长度。
-        for (let index = 0; index < term.length; index++) {
-            const code = term.charCodeAt(index);
-            let next = nodes[state].next.get(code);
-            if (next === undefined) {next = nodes.length; nodes[state].next.set(code, next); nodes.push({next: new Map(), singleCode: -1, singleNext: 0, fail: 0, longest: 0});}
-            state = next;
-        }
-        nodes[state].longest = term.length;
-    }
-    const queue = [...nodes[0].next.values()];
-    for (let head = 0; head < queue.length; head++) {
-        const state = queue[head];
-        const stateNode = nodes[state];
-        if (stateNode.next.size === 1) {
-            const [singleCode, singleNext] = stateNode.next.entries().next().value!;
-            stateNode.singleCode = singleCode;
-            stateNode.singleNext = singleNext;
-        }
-        for (const [code, child] of stateNode.next) {
-            let failure = stateNode.fail;
-            while (failure && !nodes[failure].next.has(code)) failure = nodes[failure].fail;
-            nodes[child].fail = nodes[failure].next.get(code) ?? 0;
-            nodes[child].longest = Math.max(nodes[child].longest, nodes[nodes[child].fail].longest);
-            queue.push(child);
-        }
-    }
-    const rootAscii = new Int32Array(128);
-    const rootNonAsciiMask = new Uint8Array(64);
-    for (const [code, child] of nodes[0].next) {
-        if (code < 128) rootAscii[code] = child;
-        else rootNonAsciiMask[code & 63] = 1;
-    }
-    return {nodes, rootAscii, rootNonAsciiMask};
-}
-
-function getCompiledTrie(customTerms: readonly string[]): CompiledTrie | undefined {
-    if (customTerms.length === 0) return undefined;
-    const cached = compiledTrieByInput.get(customTerms);
-    if (cached && (cached.frozen || sameStringList(customTerms, cached.snapshot))) return cached.trie;
-    const terms = normalizePrivacyTerms(customTerms);
-    const trie = terms.length ? compileTerms(terms) : undefined;
-    const frozen = Object.isFrozen(customTerms);
-    compiledTrieByInput.set(customTerms, {frozen, snapshot: frozen ? customTerms : [...customTerms], trie});
-    return trie;
-}
-
+/** 单遍提取文本中的规则预检特征位、数字与点号计数，并按需探测全角/零宽字符。 */
 function analyzeScanned(scanned: string, abortOnNormalization: boolean): {features: number; digits: number; dots: number; needsNormalization: boolean} {
     let features = 0;
     let digits = 0;
     let dots = 0;
     const len = scanned.length;
+
+    // 步骤 1：单遍扫描字符编码并累计各类规则所需的触发特征位。
     for (let index = 0; index < len; index++) {
         const code = scanned.charCodeAt(index);
         if (abortOnNormalization && code >= 0x200B
@@ -259,9 +210,12 @@ function analyzeScanned(scanned: string, abortOnNormalization: boolean): {featur
     return {features, digits, dots, needsNormalization: false};
 }
 
+/** 剥离零宽字符并将全角 ASCII 及全角空格规范化为半角，用于抗混淆扫描。 */
 function normalizePrivacyScanText(text: string): string {
     let output = '';
     let chunkStart = 0;
+
+    // 步骤 1：分段切片跳过零宽字符并转换全角字符与全角空格。
     for (let index = 0; index < text.length; index += 1) {
         const code = text.charCodeAt(index);
         if (code >= 0x200B && (code <= 0x200D || code === 0xFEFF)) {
@@ -280,6 +234,7 @@ function normalizePrivacyScanText(text: string): string {
     return output + text.slice(chunkStart);
 }
 
+/** 惰性建立规范化文本索引到原始文本偏移的映射表。 */
 function buildNormalizationOffsets(text: string): number[] {
     const offsets: number[] = [];
     for (let index = 0; index < text.length; index += 1) {
@@ -290,14 +245,15 @@ function buildNormalizationOffsets(text: string): number[] {
     return offsets;
 }
 
+/** 创建按策略类别与自定义敏感词列表预编译的本地隐私检测函数。 */
 export function createPrivacyDetector(policy: PrivacyProtectionPolicy, customTerms: readonly string[] = []) {
     const {selectedRules, hasSecret} = getSelectedRules(policy.categories);
-    const trie = getCompiledTrie(customTerms);
+    const trie = getCompiledPrivacyTrie(customTerms);
     return (text: string): PrivacySpan[] => {
+        // 步骤 1：校验文本长度上限并执行单遍融合特征扫描与按需规范化。
         if (text.length > MAX_PRIVACY_TEXT_LENGTH) throw new PrivacyProtectionError('PRIVACY_CAPACITY_EXCEEDED');
         let scanned = text;
         let offsets: number[] | undefined;
-        // 单遍融合扫描：常规文本一次完成规范化检测与特征位提取，仅含全角/零宽字符时分段切片归一，命中时再惰性建偏移表。
         let analysis = analyzeScanned(text, true);
         const normalized = analysis.needsNormalization;
         if (normalized) {
@@ -318,6 +274,8 @@ export function createPrivacyDetector(policy: PrivacyProtectionPolicy, customTer
                 add(start, end, category);
             }
         };
+
+        // 步骤 2：依次执行通过特征位门控的内置规则与 PEM 私钥块检测。
         for (const rule of selectedRules) {
             if ((rule.need & features) !== rule.need) continue;
             if (digits < rule.minDigits || dots < rule.minDots) continue;
@@ -340,38 +298,10 @@ export function createPrivacyDetector(policy: PrivacyProtectionPolicy, customTer
                 pemBeginPattern.lastIndex = stop;
             }
         }
+
+        // 步骤 3：在原文上匹配自定义敏感词并合并所有重叠命中区间。
         if (trie) {
-            const {nodes, rootAscii, rootNonAsciiMask} = trie;
-            const rootNext = nodes[0].next;
-            let state = 0;
-            for (let index = 0; index < text.length; index++) {
-                const code = text.charCodeAt(index);
-                if (state === 0) {
-                    if (code < 128) state = rootAscii[code];
-                    else if (rootNonAsciiMask[code & 63]) state = rootNext.get(code) ?? 0;
-                } else {
-                    let cur = nodes[state];
-                    let next = cur.singleCode >= 0
-                        ? (code === cur.singleCode ? cur.singleNext : undefined)
-                        : cur.next.get(code);
-                    while (next === undefined) {
-                        state = cur.fail;
-                        if (state === 0) {
-                            next = code < 128
-                                ? rootAscii[code]
-                                : (rootNonAsciiMask[code & 63] ? rootNext.get(code) ?? 0 : 0);
-                            break;
-                        }
-                        cur = nodes[state];
-                        next = cur.singleCode >= 0
-                            ? (code === cur.singleCode ? cur.singleNext : undefined)
-                            : cur.next.get(code);
-                    }
-                    state = next;
-                }
-                const length = nodes[state].longest;
-                if (length) add(index + 1 - length, index + 1, 'custom');
-            }
+            matchCustomPrivacyTerms(trie, text, (start, end) => add(start, end, 'custom'));
         }
         if (spans.length <= 1) return spans;
         spans.sort((a, b) => a.start - b.start || b.end - a.end);

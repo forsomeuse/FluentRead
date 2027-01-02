@@ -27,7 +27,9 @@ export interface HarnessLoopInput {
 }
 export interface HarnessLoopResult {text: string; ledger: HarnessEvent[]}
 
+/** 运行供应商无关的阅读助手多步推理循环，记录事件账本并强制工具上限、取消与总超时。 */
 export async function runHarnessLoop(input: HarnessLoopInput): Promise<HarnessLoopResult> {
+    // 步骤 1：校验工具执行器并建立联动外部 AbortSignal 的独立超时控制器。
     if (input.tools.length && !input.executeTool) throw new Error('已声明的阅读工具缺少执行器');
     const ledger = new HarnessLedger();
     const maxModelCalls = Math.min(6, Math.max(1, input.maxModelCalls ?? 4));
@@ -46,6 +48,8 @@ export async function runHarnessLoop(input: HarnessLoopInput): Promise<HarnessLo
         if (signal.aborted) throw new Error('阅读助手请求超时');
     };
     const wait = async <T>(work: Promise<T>): Promise<T> => {
+        // 避免取消/超时胜出竞争后，迟到的底层拒绝产生未处理的 Promise Rejection。
+        void work.catch(() => undefined);
         let abort!: () => void;
         const cancelled = new Promise<never>((_, reject) => {
             abort = () => { try { ensureActive(); } catch (error) { reject(error); } };
@@ -56,6 +60,7 @@ export async function runHarnessLoop(input: HarnessLoopInput): Promise<HarnessLo
         finally { signal.removeEventListener('abort', abort); }
     };
     try {
+        // 步骤 2：写入回合启动事件、历史消息与本轮用户输入，开启受限多步生成循环。
         ensureActive();
         ledger.append('turn/start', {maxModelCalls, maxTools});
         for (const message of input.history ?? []) {
@@ -72,6 +77,7 @@ export async function runHarnessLoop(input: HarnessLoopInput): Promise<HarnessLo
             ledger.append('step/start', {step});
             const result = await wait(input.generate({system: input.system, messages: ledger.messagesSnapshot(), tools: input.tools, signal, onText}));
             ensureActive();
+            // 步骤 3：校验助手消息与工具调用编号唯一性；无工具调用时直接收敛返回最终文本。
             if (result.assistant.role !== 'assistant') throw new Error('模型返回了无效的助手消息');
             if (toolCount + result.toolCalls.length > maxTools) throw new Error('阅读助手工具调用次数已达上限');
             const parts = Array.isArray(result.assistant.content) ? result.assistant.content : [];
@@ -88,6 +94,7 @@ export async function runHarnessLoop(input: HarnessLoopInput): Promise<HarnessLo
                 ledger.append('step/end', {step, status: 'complete'});
                 return {text: result.text.trim(), ledger: ledger.eventsSnapshot()};
             }
+            // 步骤 4：顺序执行只读工具并把结果写回账本，供下一步模型综合回答。
             for (const call of result.toolCalls) {
                 ensureActive();
                 toolCount += 1;

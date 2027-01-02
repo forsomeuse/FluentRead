@@ -1,8 +1,8 @@
 /**
  * @file src/core/glossary/tbx.ts
  * 文件职责：实现 ISO 30042 标准 TBX v2（martif）与 TBX v3（tbx）术语库的双向解析与序列化，无缝融入 FluentRead 术语库导入导出模型。
- * 主要内容：基于防 XXE 的安全 XML 解析器读取 TBX v2/v3 概念条、语言节、术语节点与大小写元信息，支持多语言对自动分组与保留原文条目，并将 GlossaryLibrary 稳定序列化为可互通且精确回导的标准 TBX XML。
- * 模块边界：位于 src/core/glossary 纯领域层，仅依赖 safeXml 与同目录 glossary model，不接触文件系统、UI 组件或翻译网络。
+ * 主要内容：基于防 XXE 的安全 XML 解析器与 tbxParseHelpers 辅助函数读取 TBX v2/v3 概念条并按语言对分组，保留原文条目，并将 GlossaryLibrary 稳定序列化为可互通且精确回导的标准 TBX XML。
+ * 模块边界：位于 src/core/glossary 纯领域层，仅依赖 safeXml、tbxParseHelpers 与同目录 glossary model，不接触文件系统、UI 组件或翻译网络。
  */
 
 import {
@@ -12,17 +12,23 @@ import {
     xmlAttr,
     xmlChildElements,
     xmlLocalName,
-    xmlTextContent,
     type SafeXmlElement,
 } from '../xml/safeXml';
 import {
-    cleanGlossaryText,
     GLOSSARY_LIMITS,
     normalizeGlossaryLanguage,
     type GlossaryLibrary,
 } from './model';
+import {
+    buildTermNotes,
+    extractHeaderTitle,
+    extractLangGroups,
+    parseTbxLanguage,
+    selectSourceAndTargets,
+    type TbxVersion,
+} from './tbxParseHelpers';
 
-export type TbxVersion = 'v2' | 'v3';
+export type {TbxVersion} from './tbxParseHelpers';
 
 export interface TbxParsedEntry {
     readonly source: string;
@@ -54,108 +60,9 @@ export interface SerializeTbxGlossaryOptions {
     readonly version?: TbxVersion;
 }
 
-interface ExtractedTbxTerm {
-    readonly text: string;
-    readonly caseSensitive: boolean;
-    readonly keepOriginal: boolean;
-}
-
-interface ExtractedLangGroup {
-    readonly rawLang: string;
-    readonly language: string;
-    readonly terms: ExtractedTbxTerm[];
-}
-
-function parseTbxBoolean(value: string): boolean {
-    return ['true', '1', 'yes', '是'].includes(value.trim().toLowerCase());
-}
-
-function parseTbxLanguage(raw: string | undefined, errors: string[], context: string): string {
-    const trimmed = (raw ?? '').trim();
-    if (!trimmed) return '';
-    const lower = trimmed.toLowerCase();
-    if (lower === 'und' || lower === 'auto') return '';
-    const normalized = normalizeGlossaryLanguage(trimmed);
-    if (!normalized) {
-        errors.push(`${context} 语言代码无效：${trimmed}。`);
-        return '';
-    }
-    return normalized;
-}
-
-function extractHeaderTitle(root: SafeXmlElement, version: TbxVersion): string {
-    const header = xmlChildElements(root, version === 'v3' ? 'tbxHeader' : 'martifHeader')[0];
-    const fileDesc = header ? xmlChildElements(header, 'fileDesc')[0] : undefined;
-    const titleStmt = fileDesc ? xmlChildElements(fileDesc, 'titleStmt')[0] : undefined;
-    const titleNode = titleStmt ? xmlChildElements(titleStmt, 'title')[0] : undefined;
-    return titleNode ? cleanGlossaryText(xmlTextContent(titleNode)) : '';
-}
-
-function extractTermFromContainer(container: SafeXmlElement): ExtractedTbxTerm | null {
-    const termGroup = xmlLocalName(container.name) === 'ntig'
-        ? (xmlChildElements(container, 'termGrp')[0] ?? container)
-        : container;
-    const termElement = xmlChildElements(termGroup, 'term')[0];
-    if (!termElement) return null;
-    const text = xmlTextContent(termElement);
-    const notes = [
-        ...xmlChildElements(termGroup, 'termNote'),
-        ...(termGroup === container ? [] : xmlChildElements(container, 'termNote')),
-    ];
-    let caseSensitive = false;
-    let keepOriginal = false;
-    for (const note of notes) {
-        const type = (xmlAttr(note, 'type') ?? '').trim().toLowerCase();
-        const noteText = xmlTextContent(note).trim();
-        if (type === 'casesensitive') {
-            caseSensitive = parseTbxBoolean(noteText);
-        } else if (type === 'administrativestatus' && noteText.toLowerCase() === 'keeporiginal') {
-            keepOriginal = true;
-        }
-    }
-    return {text, caseSensitive, keepOriginal};
-}
-
-function extractLangGroups(conceptElement: SafeXmlElement, version: TbxVersion, errors: string[], conceptLabel: string): ExtractedLangGroup[] {
-    const langTag = version === 'v3' ? 'langSec' : 'langSet';
-    const groups: ExtractedLangGroup[] = [];
-    for (const langEl of xmlChildElements(conceptElement, langTag)) {
-        const rawLang = (xmlAttr(langEl, 'lang') ?? '').trim();
-        const language = parseTbxLanguage(rawLang, errors, conceptLabel);
-        const containers = version === 'v3'
-            ? xmlChildElements(langEl, 'termSec')
-            : [...xmlChildElements(langEl, 'tig'), ...xmlChildElements(langEl, 'ntig')];
-        const terms: ExtractedTbxTerm[] = [];
-        for (const container of containers) {
-            const term = extractTermFromContainer(container);
-            if (term) terms.push(term);
-        }
-        if (terms.length > 0) groups.push({rawLang, language, terms});
-    }
-    return groups;
-}
-
-function selectSourceAndTargets(
-    groups: readonly ExtractedLangGroup[],
-    preferredSource: string,
-    preferredTarget: string,
-): {source: ExtractedLangGroup; targets: ExtractedLangGroup[]} {
-    let sourceIndex = 0;
-    if (preferredSource) {
-        const matched = groups.findIndex((group) => group.language === preferredSource);
-        if (matched >= 0) sourceIndex = matched;
-    }
-    const source = groups[sourceIndex];
-    let targets = groups.filter((_, index) => index !== sourceIndex);
-    if (preferredTarget) {
-        const matchedTargets = targets.filter((group) => group.language === preferredTarget);
-        if (matchedTargets.length > 0) targets = matchedTargets;
-    }
-    return {source, targets};
-}
-
 /** 解析 TBX v2/v3 XML 文本并按语言对分组生成可供导入校验的术语库列表。 */
 export function parseTbxGlossary(xmlText: string, options: ParseTbxGlossaryOptions = {}): TbxParseResult {
+    // 步骤 1：使用防 XXE 安全解析器解析 XML 文本并识别 TBX 版本与根元素。
     const warnings: string[] = [];
     const errors: string[] = [];
     let root: SafeXmlElement;
@@ -174,6 +81,7 @@ export function parseTbxGlossary(xmlText: string, options: ParseTbxGlossaryOptio
         return {version: 'unknown', libraries: [], warnings, errors, totalEntries: 0};
     }
 
+    // 步骤 2：定位 `<body>` 节点并解析标题、默认源/目标语言与概念条集合。
     const body = xmlChildElements(root, 'text').flatMap((textNode) => xmlChildElements(textNode, 'body'))[0];
     if (!body) {
         errors.push('TBX 文件缺少 <body> 术语主体节点。');
@@ -189,6 +97,7 @@ export function parseTbxGlossary(xmlText: string, options: ParseTbxGlossaryOptio
     const grouped = new Map<string, TbxParsedLibrary>();
     let totalEntries = 0;
 
+    // 步骤 3：遍历概念条提取语言节，按语言对分组生成词条（支持单语言保留原文项）。
     concepts.forEach((concept, index) => {
         const label = `第 ${index + 1} 个概念条`;
         const langGroups = extractLangGroups(concept, version, errors, label);
@@ -240,6 +149,7 @@ export function parseTbxGlossary(xmlText: string, options: ParseTbxGlossaryOptio
         }
     });
 
+    // 步骤 4：多语言对拆分时附带目标语言后缀与提示警告。
     const libraries = [...grouped.values()].map((library) => (
         grouped.size > 1 && library.targetLanguage
             ? {...library, name: `${library.name} (${library.targetLanguage})`}
@@ -252,29 +162,9 @@ export function parseTbxGlossary(xmlText: string, options: ParseTbxGlossaryOptio
     return {version, libraries, warnings, errors, totalEntries};
 }
 
-function buildTermNotes(caseSensitive: boolean, keepOriginal: boolean): SafeXmlElement[] {
-    const notes: SafeXmlElement[] = [];
-    if (caseSensitive) {
-        notes.push({
-            kind: 'element',
-            name: 'termNote',
-            attributes: {type: 'caseSensitive'},
-            children: [{kind: 'text', value: 'true'}],
-        });
-    }
-    if (keepOriginal) {
-        notes.push({
-            kind: 'element',
-            name: 'termNote',
-            attributes: {type: 'administrativeStatus'},
-            children: [{kind: 'text', value: 'keepOriginal'}],
-        });
-    }
-    return notes;
-}
-
 /** 将术语库序列化为标准 TBX v3（默认）或 TBX v2 XML 字符串。 */
 export function serializeGlossaryToTbx(library: GlossaryLibrary, options: SerializeTbxGlossaryOptions = {}): string {
+    // 步骤 1：根据目标 TBX 版本确定概念、语言节、术语容器与头部标签名。
     const version = options.version ?? 'v3';
     const srcLang = library.sourceLanguage || 'und';
     const tgtLang = library.targetLanguage || 'und';
@@ -283,6 +173,7 @@ export function serializeGlossaryToTbx(library: GlossaryLibrary, options: Serial
     const termContainerTag = version === 'v3' ? 'termSec' : 'tig';
     const headerTag = version === 'v3' ? 'tbxHeader' : 'martifHeader';
 
+    // 步骤 2：将每条术语转换为 `<conceptEntry>` / `<termEntry>` 节点。
     const concepts: SafeXmlElement[] = library.entries.map((entry, index) => {
         const keepOriginal = entry.target === '';
         const sourceTerm: SafeXmlElement = {
@@ -326,6 +217,7 @@ export function serializeGlossaryToTbx(library: GlossaryLibrary, options: Serial
         };
     });
 
+    // 步骤 3：组装文件头、主体与根节点并调用安全 XML 序列化输出。
     const header: SafeXmlElement = {
         kind: 'element',
         name: headerTag,

@@ -22,6 +22,7 @@ export interface GlossaryImportPreview {
  * 其余文件先严格解码 UTF-8，再尝试 GB18030 和旧运行时的文本兜底。
  */
 export function decodeGlossaryText(buffer: ArrayBufferLike): string {
+    // 步骤 1：检测 UTF-16 LE/BE BOM 并严格按对应编码解码。
     const bytes = new Uint8Array(buffer);
     if (bytes[0] === 0xFF && bytes[1] === 0xFE) {
         return new TextDecoder('utf-16le', {fatal: true}).decode(bytes.subarray(2));
@@ -29,6 +30,7 @@ export function decodeGlossaryText(buffer: ArrayBufferLike): string {
     if (bytes[0] === 0xFE && bytes[1] === 0xFF) {
         return new TextDecoder('utf-16be', {fatal: true}).decode(bytes.subarray(2));
     }
+    // 步骤 2：优先严格解码 UTF-8，无 UTF-8 BOM 时依次尝试 GB18030 与运行时默认编码兜底。
     try {
         return new TextDecoder('utf-8', {fatal: true}).decode(bytes);
     } catch (error) {
@@ -48,6 +50,7 @@ interface TableRow {
 
 /** RFC 4180 的引号状态机同样用于 TSV，确保引号内的换行与分隔符不会产生伪条目。 */
 function parseRows(text: string, separator: string, errors: string[]): TableRow[] {
+    // 步骤 1：初始化行列缓冲与引号状态机变量。
     const rows: TableRow[] = [];
     let line = 1;
     let startLine = 1;
@@ -61,6 +64,7 @@ function parseRows(text: string, separator: string, errors: string[]): TableRow[
         if (row.some((cell) => cell.trim())) rows.push({cells: row, startLine});
         row = [];
     };
+    // 步骤 2：逐字符推进状态机处理换行、双引号转义与字段分隔符。
     for (let index = 0; index < text.length; index += 1) {
         const char = text[index];
         if (char === '\r' || char === '\n') {
@@ -86,6 +90,7 @@ function parseRows(text: string, separator: string, errors: string[]): TableRow[
             return [];
         } else if (!closed) field += char;
     }
+    // 步骤 3：检查未闭合引号并提交末行。
     if (quoted) { errors.push('文件有未闭合的引号。'); return []; }
     finishRow();
     return rows;
@@ -100,12 +105,15 @@ const HEADER_NAMES: Record<string, string> = {
     fluentreadescaped: 'escaped',
 };
 
+/** 将中英文表头列名归一化为标准内部字段名。 */
 function headerName(value: string): string {
     const key = value.trim().toLowerCase().replace(/[\s_-]/gu, '');
     return Object.hasOwn(HEADER_NAMES, key) ? HEADER_NAMES[key] : '';
 }
 
+/** 将 CSV/TSV 解析行转换为按源/目标语言分组的原始术语库列表。 */
 function tableLibraries(rows: TableRow[], preview: GlossaryImportPreview): unknown[] {
+    // 步骤 1：识别是否存在有效表头并拦截重复列。
     if (!rows.length) return [];
     const possible = rows[0].cells.map(headerName);
     const hasHeader = possible.includes('source') && possible.includes('target');
@@ -114,6 +122,7 @@ function tableLibraries(rows: TableRow[], preview: GlossaryImportPreview): unkno
         preview.errors.push('表头包含重复列，无法确定应使用哪一列。'); return [];
     }
     if (hasHeader && headers.includes('')) preview.warnings.push('未识别的表格列不会导入。');
+    // 步骤 2：逐行校验列数、公式转义还原、布尔标记与语言代码，按语言对分组。
     const groups = new Map<string, {name: string; sourceLanguage: string; targetLanguage: string; entries: unknown[]}>();
     rows.slice(hasHeader ? 1 : 0).forEach(({cells: row, startLine: line}) => {
         preview.totalEntries += 1;
@@ -146,7 +155,9 @@ function tableLibraries(rows: TableRow[], preview: GlossaryImportPreview): unkno
     return [...groups.values()];
 }
 
+/** 解析 JSON 术语导入内容，兼容单库、多库与纯条目数组格式。 */
 function jsonLibraries(text: string, preview: GlossaryImportPreview): unknown[] {
+    // 步骤 1：解析 JSON 并核验可选版本号。
     let parsed: unknown;
     try { parsed = JSON.parse(text); }
     catch { preview.errors.push('JSON 格式无效，请检查文件。'); return []; }
@@ -154,6 +165,7 @@ function jsonLibraries(text: string, preview: GlossaryImportPreview): unknown[] 
     if (record?.version !== undefined && record.version !== 1) {
         preview.errors.push('不支持此术语文件版本。'); return [];
     }
+    // 步骤 2：按数组、libraries、library 或 entries 结构归一化为库数组。
     if (Array.isArray(parsed)) {
         return parsed.every((entry) => glossaryRecord(entry)?.source !== undefined)
             ? [{name: '导入的术语库', entries: parsed}] : parsed;
@@ -165,7 +177,9 @@ function jsonLibraries(text: string, preview: GlossaryImportPreview): unknown[] 
     return [];
 }
 
+/** 严格校验待导入术语库的数量、域名、语言代码与词条长度边界，记录阻止性错误与警告。 */
 function validateLibraries(raw: unknown[], preview: GlossaryImportPreview, countEntries: boolean): void {
+    // 步骤 1：校验库数量上限并逐库检查字段结构、域名与语言代码。
     if (raw.length > GLOSSARY_LIMITS.libraries) preview.errors.push(`最多导入 ${GLOSSARY_LIMITS.libraries} 个术语库，请拆分文件。`);
     raw.forEach((value, libraryIndex) => {
         const library = glossaryRecord(value);
@@ -195,6 +209,7 @@ function validateLibraries(raw: unknown[], preview: GlossaryImportPreview, count
                 preview.errors.push(`第 ${libraryIndex + 1} 个术语库的语言代码无效。`);
             }
         }
+        // 步骤 2：逐条验证非空原文、大小写布尔值、长度上限与 Unicode 清洗提示。
         library.entries.forEach((rawEntry, entryIndex) => {
             const entry = glossaryRecord(rawEntry);
             if (!entry || typeof entry.source !== 'string' || !cleanGlossaryText(entry.source)
@@ -215,6 +230,7 @@ function validateLibraries(raw: unknown[], preview: GlossaryImportPreview, count
     if (preview.totalEntries > GLOSSARY_LIMITS.totalEntries) preview.errors.push(`一次最多导入 ${GLOSSARY_LIMITS.totalEntries} 条术语。`);
 }
 
+/** 解析 TBX XML 术语文件并将诊断警告与错误汇入导入预览。 */
 function tbxLibraries(text: string, preview: GlossaryImportPreview): unknown[] {
     const result = parseTbxGlossary(text);
     preview.warnings.push(...result.warnings);
@@ -222,12 +238,15 @@ function tbxLibraries(text: string, preview: GlossaryImportPreview): unknown[] {
     return result.libraries;
 }
 
+/** 按指定格式解析导入文本并返回包含错误、警告与归一化词库的导入预览。 */
 export function parseGlossaryImport(text: string, format: GlossaryImportFormat): GlossaryImportPreview {
+    // 步骤 1：校验文件字节上限并去除可选 UTF-8 BOM。
     const preview: GlossaryImportPreview = {libraries: [], warnings: [], errors: [], totalEntries: 0, acceptedEntries: 0};
     if (text.length > GLOSSARY_LIMITS.importBytes || new TextEncoder().encode(text).length > GLOSSARY_LIMITS.importBytes) {
         preview.errors.push('文件超过 2 MB，请拆分后再导入。'); return preview;
     }
     const content = text.replace(/^\uFEFF/u, '');
+    // 步骤 2：按格式分发解析、执行严格边界校验并归一化结果。
     const raw = format === 'json' ? jsonLibraries(content, preview)
         : format === 'tbx' ? tbxLibraries(content, preview)
             : tableLibraries(parseRows(content, format === 'csv' ? ',' : '\t', preview.errors), preview);
@@ -243,8 +262,10 @@ export function parseGlossaryImport(text: string, format: GlossaryImportFormat):
 
 /** 仅对会被表格软件解释为公式的字段加前缀，并记录字段名；普通文件中的原生单引号绝不被猜测移除。 */
 export function exportGlossary(library: GlossaryLibrary, format: GlossaryImportFormat): string {
+    // 步骤 1：JSON 与 TBX 格式直接委托对应序列化器。
     if (format === 'json') return JSON.stringify({version: 1, library}, null, 2);
     if (format === 'tbx') return serializeGlossaryToTbx(library);
+    // 步骤 2：CSV/TSV 逐行执行公式注入转义并附带 UTF-8 BOM 输出。
     const separator = format === 'csv' ? ',' : '\t';
     const encode = (value: string) => `"${value.replaceAll('"', '""')}"`;
     const rows = library.entries.map((entry) => {

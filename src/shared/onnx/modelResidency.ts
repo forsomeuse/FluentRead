@@ -1,10 +1,26 @@
 /**
  * @file src/shared/onnx/modelResidency.ts
- * 文件职责：为离屏本地推理引擎提供空闲保温时长计算与跨引擎常驻 Worker LRU 内存总闸协调器。
- * 主要内容：保留按设备内存分档的空闲保温时间 localModelIdleMs，并提供按 deviceMemory 动态分档容量上限（<=4GB:1、<=8GB:2、>8GB:3）的常驻 LRU 协调器；支持引擎注册、推理活跃锁防驱逐、空闲 LRU 驱逐回调、同步/异步释放错误隔离与运行态快照统计。
+ * 文件职责：为离屏本地推理引擎提供跨引擎常驻 Worker LRU 内存总闸协调器，并重新导出内存估算与分档容量策略。
+ * 主要内容：实现 createLocalModelResidencyCoordinator 与共享实例 sharedLocalModelResidency，支持引擎注册、活跃推理锁与租约防驱逐、字节加权与冷却保护的空闲 LRU 驱逐、同步/异步释放错误隔离与运行态快照统计。
  * 模块边界：本文件属于 shared/onnx 纯逻辑层，无框架、DOM 或 Worker API 耦合，不直接加载模型或估算堆显存；由各推理引擎与应用组合根接入生命周期回调。
  */
-export type LocalModelEngineId = string;
+
+import {
+    localModelIdleMs,
+    localModelMemoryBudgetBytes,
+    localModelResidencyLimit,
+    normalizeEstimatedBytes,
+    readNavigatorHardware,
+    type LocalModelEngineId,
+} from './modelResidencyPolicy';
+
+export {
+    estimateLocalModelEngineBytes,
+    localModelIdleMs,
+    localModelMemoryBudgetBytes,
+    localModelResidencyLimit,
+    type LocalModelEngineId,
+} from './modelResidencyPolicy';
 
 export interface LocalModelResidencyRegistration {
     readonly id: LocalModelEngineId;
@@ -78,33 +94,10 @@ interface EngineResidencyState {
     order: number;
 }
 
-const MIB = 1024 * 1024;
-const DEFAULT_ENGINE_BYTES = 128 * MIB;
 const DEFAULT_EVICTION_COOLDOWN_MS = 1_500;
-
 const noopEvict = (): void => undefined;
 
-/** 按引擎标识估算默认常驻内存字节数，使未显式上报体积的既有调用方也能参与字节加权准入。 */
-export function estimateLocalModelEngineBytes(id: LocalModelEngineId): number {
-    const normalized = id.toLowerCase();
-    if (normalized.includes('ocr') || normalized.includes('manga')) return 31 * MIB;
-    if (normalized.includes('whisper') || normalized.includes('transcription') || normalized.includes('asr')) return 40 * MIB;
-    if (normalized.includes('tts') || normalized.includes('kokoro')) return 160 * MIB;
-    if (normalized.includes('llm') || normalized.includes('qwen') || normalized.includes('gemma') || normalized.includes('hy-mt')) return 512 * MIB;
-    if (normalized.includes('translation') || normalized.includes('opus') || normalized.includes('nmt')) return 240 * MIB;
-    return DEFAULT_ENGINE_BYTES;
-}
-
-function normalizeEstimatedBytes(value: number | undefined, id: LocalModelEngineId): number {
-    if (typeof value === 'number' && Number.isFinite(value) && value > 0) return Math.floor(value);
-    return estimateLocalModelEngineBytes(id);
-}
-
-function readNavigatorHardware(): {memory: unknown; cores: unknown} {
-    const nav = globalThis.navigator as {deviceMemory?: number; hardwareConcurrency?: number} | undefined;
-    return {memory: nav?.deviceMemory, cores: nav?.hardwareConcurrency};
-}
-
+/** 清理单个引擎条目的全部会话租约及其安全超时计时器。 */
 function clearEntryLeases(entry: EngineResidencyState): void {
     for (const timer of entry.leases.values()) {
         if (timer !== undefined) clearTimeout(timer);
@@ -112,46 +105,11 @@ function clearEntryLeases(entry: EngineResidencyState): void {
     entry.leases.clear();
 }
 
-export function localModelIdleMs(memory: unknown = readNavigatorHardware().memory): number {
-    if (typeof memory !== 'number' || !Number.isFinite(memory) || memory <= 0) return 120_000;
-    return memory <= 4 ? 60_000 : 180_000;
-}
-
-/**
- * 按设备内存与逻辑核数分档计算 Offscreen 常驻引擎上限：
- * 未显式传 cores 时保持纯内存分档（<=4GB:1、<=8GB:2、>8GB:3、未知:2）；
- * 显式传入 cores 且符合 Chromium 8GB 隐私封顶高配机（memory>=8 && cores>=8）时放宽到 3（>=12 核为 4），避免轻量多引擎频繁抖动驱逐。
- */
-export function localModelResidencyLimit(
-    memory: unknown = readNavigatorHardware().memory,
-    cores?: unknown,
-): number {
-    if (typeof memory !== 'number' || !Number.isFinite(memory) || memory <= 0) return 2;
-    if (memory <= 4) return 1;
-    if (typeof cores === 'number' && Number.isFinite(cores) && cores >= 8 && memory >= 8) {
-        return cores >= 12 ? 4 : 3;
-    }
-    if (memory <= 8) return 2;
-    return 3;
-}
-
-/** 按设备内存与核数计算字节加权常驻总预算，缓解 Chromium deviceMemory 8GB 隐私封顶导致的误驱逐。 */
-export function localModelMemoryBudgetBytes(
-    memory: unknown = readNavigatorHardware().memory,
-    cores: unknown = readNavigatorHardware().cores,
-): number {
-    if (typeof memory !== 'number' || !Number.isFinite(memory) || memory <= 0) return 512 * MIB;
-    if (memory <= 4) return 384 * MIB;
-    if (memory >= 8 && typeof cores === 'number' && Number.isFinite(cores) && cores >= 8) {
-        return cores >= 12 ? 1024 * MIB : 768 * MIB;
-    }
-    return memory > 8 ? 1024 * MIB : 512 * MIB;
-}
-
 /** 创建跨引擎常驻 Worker LRU 内存总闸协调器：活跃锁与会话租约保护推理中的引擎，结合字节预算、核数分档与冷却保护按 LRU 驱逐空闲引擎。 */
 export function createLocalModelResidencyCoordinator(
     options: LocalModelResidencyCoordinatorOptions = {},
 ): LocalModelResidencyCoordinator {
+    // 步骤 1：初始化时钟、冷却窗口与内部登记表状态。
     const now = options.now ?? Date.now;
     const cooldownMs = typeof options.evictionCooldownMs === 'number' && Number.isFinite(options.evictionCooldownMs) && options.evictionCooldownMs > 0
         ? options.evictionCooldownMs
@@ -161,6 +119,7 @@ export function createLocalModelResidencyCoordinator(
     let totalEvictions = 0;
     let totalEvictionErrors = 0;
 
+    // 步骤 2：定义动态容量/字节预算解析与异常隔离的驱逐回调执行器。
     const resolveCapacity = (): number => {
         const hw = readNavigatorHardware();
         const raw = typeof options.capacity === 'function'
@@ -203,6 +162,7 @@ export function createLocalModelResidencyCoordinator(
         }
     };
 
+    // 步骤 3：实现按冷却优先级与 LRU 顺序的溢出驱逐循环，保护活跃推理、租约与指定引擎。
     const evictOverflow = (
         targetCapacity: number,
         targetMemoryBudgetBytes = resolveMemoryBudget(),
@@ -273,6 +233,7 @@ export function createLocalModelResidencyCoordinator(
         evictOverflow(resolveCapacity(), resolveMemoryBudget());
     };
 
+    // 步骤 4：暴露注册、引用计数锁、会话租约、状态标记、手动回收与快照接口。
     return {
         register(registration) {
             ensureEntry(registration.id, registration.evict, registration.estimatedBytes);

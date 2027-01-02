@@ -38,12 +38,14 @@ export function normalizeSelectorPatch(patch: SiteSelectorPatch): SiteSelectorPa
     return result;
 }
 
+/** 合并非 content 选择器列表：整体替换型就地应用补丁，补丁型按前缀叠加。 */
 function composeList(existing: readonly string[] | undefined, incoming: readonly string[]): string[] {
     // 整体替换型列表直接应用补丁，避免混入前缀后把「替换」语义悄悄改成「继承」。
     if (existing?.length && !hasSelectorPatch(existing)) return mergeSelectorList(existing, incoming);
     return composeSelectorPatches(existing ?? [], incoming);
 }
 
+/** 合并 content 正文目标规则列表，兼容整体替换与纯差分补丁两种模式。 */
 function composeContent(existing: readonly SiteContentRule[] | undefined, incoming: readonly string[]): SiteContentRule[] {
     const items = existing ?? [];
     if (items.length > 0 && !items.some((item) => hasSelectorPatch(item.css))) return mergeContentRules(items, [{css: [...incoming]}]);
@@ -62,12 +64,14 @@ export function upsertSelectorPatchRule(
     url: URL,
     patch: SiteSelectorPatch,
 ): SiteAdaptationSettings {
+    // 步骤 1：规整选择器补丁并定位命中当前 URL 的内置规则或合法主机名。
     const normalized = normalizeSelectorPatch(patch);
     if (Object.keys(normalized).length === 0) return settings;
     const base = matchSiteRulesForUrl(builtinPack, url)[0];
     const hostname = normalizeSiteHostname(url.hostname);
     if (!base && !isValidSiteHostname(hostname)) return settings;
 
+    // 步骤 2：克隆既有个人规则或初始化新规则骨架，并逐字段应用补丁合并。
     const id = base?.id ?? `user-patch-${hostname}`.slice(0, 96);
     const existing = settings.custom.rules.find((rule) => rule.id === id);
     const rule: SiteRule = existing
@@ -83,6 +87,7 @@ export function upsertSelectorPatchRule(
     }
     if (normalized.content) rule.content = composeContent(rule.content, normalized.content);
 
+    // 步骤 3：整包通过严格 Schema 校验后返回更新后的站点适配设置。
     const rules = existing
         ? settings.custom.rules.map((candidate) => candidate === existing ? rule : candidate)
         : [...settings.custom.rules, rule];

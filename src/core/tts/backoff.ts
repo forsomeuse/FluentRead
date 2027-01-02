@@ -64,12 +64,14 @@ export const DEFAULT_TTS_CIRCUIT_POLICY: Readonly<TtsCircuitPolicy> = Object.fre
     ewmaAlpha: 0.3,
 });
 
+/** 安全读取对象上非负有限数值字段，异常或非法时返回 undefined。 */
 function readOptionalNumber(value: unknown, field: string): number | undefined {
     if (!value || typeof value !== 'object') return undefined;
     const raw = (value as Record<string, unknown>)[field];
     return typeof raw === 'number' && Number.isFinite(raw) && raw >= 0 ? raw : undefined;
 }
 
+/** 安全读取对象上非空字符串字段并裁剪首尾空白。 */
 function readOptionalString(value: unknown, field: string): string | undefined {
     if (!value || typeof value !== 'object') return undefined;
     const raw = (value as Record<string, unknown>)[field];
@@ -78,12 +80,14 @@ function readOptionalString(value: unknown, field: string): string | undefined {
 
 /** 将 HTTP、超时、网络、取消与不支持类 TTS 异常归类为可决策的失败语义。 */
 export function classifyTtsError(error: unknown): TtsClassifiedError {
+    // 步骤 1：提取错误名称、消息、业务错误码与可选 HTTP/Retry-After 信息。
     const name = readOptionalString(error, 'name') ?? '';
     const message = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
     const code = readOptionalString(error, 'code');
     const statusCode = readOptionalNumber(error, 'statusCode');
     const retryAfterMs = readOptionalNumber(error, 'retryAfterMs');
 
+    // 步骤 2：依次匹配取消、超时、不支持、HTTP 状态码与网络故障并返回熔断/重试策略。
     if (name === 'AbortError') {
         return {kind: 'abort', retryable: false, tripsSource: false, tripsVoice: false};
     }
@@ -126,6 +130,7 @@ export function computeTtsBackoffMs(
     random: () => number = Math.random,
     policy: Pick<TtsCircuitPolicy, 'baseBackoffMs' | 'maxBackoffMs'> = DEFAULT_TTS_CIRCUIT_POLICY,
 ): number {
+    // 步骤 1：仅对瞬态可重试错误计算退避，并优先尊重服务端 Retry-After。
     if (kind !== 'rate-limit' && kind !== 'server' && kind !== 'timeout' && kind !== 'network') {
         return 0;
     }
@@ -133,9 +138,9 @@ export function computeTtsBackoffMs(
     if (typeof retryAfterMs === 'number' && Number.isFinite(retryAfterMs) && retryAfterMs > 0) {
         return Math.min(Math.round(retryAfterMs), policy.maxBackoffMs);
     }
+    // 步骤 2：计算指数上限并应用 Equal jitter（[exponential / 2, exponential]）。
     const exponential = Math.min(policy.maxBackoffMs, policy.baseBackoffMs * 2 ** Math.min(safeAttempt, 6));
     const clampedRandom = Math.min(1, Math.max(0, random()));
-    // Equal jitter: [exponential / 2, exponential]，避免重试风暴同时保证最低退避。
     return Math.round(exponential * (0.5 + 0.5 * clampedRandom));
 }
 
@@ -156,11 +161,13 @@ export class TtsCircuitBreaker {
     private readonly sources = new Map<TtsSourceId, SourceHealthRecord>();
     private readonly voiceCooldowns = new Map<string, number>();
 
+    /** 合并熔断策略参数并初始化时钟源。 */
     constructor(options: TtsCircuitBreakerOptions = {}) {
         this.policy = {...DEFAULT_TTS_CIRCUIT_POLICY, ...options.policy};
         this.now = options.now ?? (() => Date.now());
     }
 
+    /** 获取或惰性创建指定 TTS 来源的健康记录。 */
     private ensureSource(source: TtsSourceId): SourceHealthRecord {
         let record = this.sources.get(source);
         if (!record) {
@@ -215,11 +222,13 @@ export class TtsCircuitBreaker {
 
     /** 记录来源失败；返回分类结果，并在达到阈值、限流或鉴权失败时进入冷却。 */
     recordSourceFailure(source: TtsSourceId, error: unknown): TtsClassifiedError {
+        // 步骤 1：归类异常并释放可能挂起的半开探测标志。
         const classified = classifyTtsError(error);
         const record = this.ensureSource(source);
         record.halfOpenProbeInFlight = false;
         if (!classified.tripsSource) return classified;
 
+        // 步骤 2：累加连续失败并在限流、鉴权失败或达到阈值时计算冷却结束时间。
         record.consecutiveFailures += 1;
         record.lastFailureKind = classified.kind;
         const immediateTrip = classified.kind === 'rate-limit' || classified.kind === 'auth';
@@ -268,9 +277,11 @@ export class TtsCircuitBreaker {
      * 避免并发双半开探测及单语种不支持源饿死其他可用源。
      */
     selectSources(configured: readonly TtsSourceId[]): TtsSourceId[] {
+        // 步骤 1：优先返回当前立即可尝试的来源列表。
         if (configured.length === 0) return [];
         const ready = configured.filter((source) => this.canAttemptSource(source));
         if (ready.length > 0) return ready;
+        // 步骤 2：全部来源冷却时优先排除正在探测中的来源，并按剩余冷却时间升序兜底。
         const current = this.now();
         const nonProbing = configured.filter((source) => !this.sources.get(source)?.halfOpenProbeInFlight);
         const candidates = nonProbing.length > 0 ? nonProbing : [...configured];
@@ -281,8 +292,11 @@ export class TtsCircuitBreaker {
         });
     }
 
+    /** 导出给定来源列表的当前熔断状态、冷却剩余毫秒与 EWMA 延迟快照。 */
     getSnapshot(sources: readonly TtsSourceId[]): TtsSourceHealthSnapshot[] {
+        // 步骤 1：捕获统一时间戳以保证各来源剩余冷却口径一致。
         const current = this.now();
+        // 步骤 2：逐源计算 closed/open/half-open 状态并四舍五入延迟指标。
         return sources.map((source) => {
             const record = this.sources.get(source);
             if (!record) {
@@ -312,6 +326,7 @@ export class TtsCircuitBreaker {
         });
     }
 
+    /** 重置全部来源健康记录与音色冷却状态。 */
     reset(): void {
         this.sources.clear();
         this.voiceCooldowns.clear();

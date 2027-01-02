@@ -59,6 +59,7 @@ export interface ParsedPattern {
 
 /** 解析并规范化匹配模式；协议、端口、查询、片段或非法主机名返回 null。路径前缀去掉末尾斜杠，根路径视为无前缀。 */
 export function parseSiteOverridePattern(pattern: unknown): ParsedPattern | null {
+    // 步骤 1：拆解可选通配子域前缀与路径前缀并校验字符合法性。
     if (typeof pattern !== 'string') return null;
     const text = pattern.trim().toLowerCase();
     const slash = text.indexOf('/');
@@ -67,10 +68,13 @@ export function parseSiteOverridePattern(pattern: unknown): ParsedPattern | null
     const wildcard = hostPart.startsWith('*.');
     const host = normalizeSiteHostname(wildcard ? hostPart.slice(2) : hostPart);
     if (!isValidSiteHostname(host) || /[?#\\*]/u.test(pathPart) || /[\u0000-\u0020\u007f]/u.test(pathPart)) return null;
+
+    // 步骤 2：去除路径末尾斜杠并组装规范化模式键。
     const pathPrefix = pathPart.replace(/\/+$/u, '');
     return {key: `${wildcard ? '*.' : ''}${host}${pathPrefix}`, host, wildcard, pathPrefix};
 }
 
+/** 计算已解析模式相对目标主机名的匹配层级权重（0 表示未命中）。 */
 function matchTier(parsed: ParsedPattern, hostname: string): number {
     if (parsed.wildcard) return hostname === parsed.host || hostname.endsWith(`.${parsed.host}`) ? HOST_TIER.wildcard : 0;
     if (hostname === parsed.host) return HOST_TIER.exact;
@@ -81,6 +85,7 @@ function matchesPathPrefix(pathname: string, prefix: string): boolean {
     return prefix === '' || pathname === prefix || pathname.startsWith(`${prefix}/`);
 }
 
+/** 校验并裁剪目标语言/服务等短标签字段，超限或空值返回 undefined。 */
 function readLabel(value: unknown): string | undefined {
     if (typeof value !== 'string') return undefined;
     const trimmed = value.trim();
@@ -93,6 +98,7 @@ function isEmptyOverride(override: SiteOverride): boolean {
 
 /** 丢弃未知字段、非法取值与超限条目，保证存储载荷不能把任意数据带入解析结果。 */
 function normalizeOverride(value: unknown): SiteOverride {
+    // 步骤 1：清洗标量偏好字段（目标语言、服务、显示模式与自动翻译）。
     const source = (typeof value === 'object' && value !== null ? value : {}) as Record<string, unknown>;
     const result: SiteOverride = {};
     const targetLanguage = readLabel(source.targetLanguage);
@@ -101,6 +107,8 @@ function normalizeOverride(value: unknown): SiteOverride {
     if (service) result.service = service;
     if (typeof source.displayMode === 'string' && DISPLAY_MODES.includes(source.displayMode)) result.displayMode = source.displayMode as SiteDisplayMode;
     if (source.autoTranslate === 'always' || source.autoTranslate === 'never') result.autoTranslate = source.autoTranslate;
+
+    // 步骤 2：如携带选择器补丁，限容清洗各补丁字段并归一化。
     if (typeof source.selectorPatch === 'object' && source.selectorPatch !== null) {
         const patch: Record<string, unknown> = {};
         for (const field of SITE_SELECTOR_PATCH_FIELDS) {
@@ -119,8 +127,11 @@ function normalizeOverride(value: unknown): SiteOverride {
 
 /** 规范化持久化载荷：非法模式与空覆盖被丢弃，同一规范模式只保留首个，条目数限容。 */
 export function normalizeSiteOverrideStore(value: unknown): SiteOverrideStore {
+    // 步骤 1：仅接受普通对象作为存储载荷。
     const store: SiteOverrideStore = {};
     if (typeof value !== 'object' || value === null || Array.isArray(value)) return store;
+
+    // 步骤 2：逐条解析模式、去重并在容量上限内保留非空覆盖项。
     let count = 0;
     for (const [pattern, raw] of Object.entries(value)) {
         const parsed = parseSiteOverridePattern(pattern);
@@ -136,6 +147,7 @@ export function normalizeSiteOverrideStore(value: unknown): SiteOverrideStore {
 
 /** 返回命中 URL 的全部覆盖及其叠加结果；非 http(s) 页面或无命中时返回 null。 */
 export function resolveSiteOverride(store: SiteOverrideStore, input: string | URL): ResolvedSiteOverride | null {
+    // 步骤 1：解析输入 URL 并仅放行 http/https 协议页面。
     let url: URL;
     try {
         url = new URL(input);
@@ -143,6 +155,8 @@ export function resolveSiteOverride(store: SiteOverrideStore, input: string | UR
         return null;
     }
     if (url.protocol !== 'https:' && url.protocol !== 'http:') return null;
+
+    // 步骤 2：收集所有路径与主机层级命中的规则并按从宽到窄排序。
     const hostname = normalizeSiteHostname(url.hostname);
     const matched: Array<{key: string; tier: number; length: number}> = [];
     for (const key of Object.keys(store)) {
@@ -154,6 +168,8 @@ export function resolveSiteOverride(store: SiteOverrideStore, input: string | UR
     if (matched.length === 0) return null;
     // 最具体的排在最后：主机层级优先，同层级按路径前缀长度，最后按模式文本保证确定性。
     matched.sort((left, right) => left.tier - right.tier || left.length - right.length || (left.key < right.key ? -1 : 1));
+
+    // 步骤 3：标量取最具体覆盖值，选择器补丁按从宽到窄顺序合并拼接。
     const override: SiteOverride = {};
     const patchLists: Partial<Record<keyof SiteSelectorPatch, string[][]>> = {};
     for (const {key} of matched) {
@@ -174,7 +190,10 @@ export function resolveSiteOverride(store: SiteOverrideStore, input: string | UR
  * 全部字段回到继承时返回 null，调用方应删除该条目。
  */
 export function compressSiteOverride(override: SiteOverrideInput, defaults: SiteOverrideDefaults = {}): SiteOverride | null {
+    // 步骤 1：先执行完整规范化剔除非法与空值。
     const normalized = normalizeOverride(override);
+
+    // 步骤 2：仅保留与全局默认不同的字段及非空选择器补丁。
     const result: SiteOverride = {};
     if (normalized.targetLanguage && normalized.targetLanguage !== defaults.targetLanguage) result.targetLanguage = normalized.targetLanguage;
     if (normalized.service && normalized.service !== defaults.service) result.service = normalized.service;
@@ -191,9 +210,12 @@ export function setSiteOverride(
     override: SiteOverrideInput,
     defaults: SiteOverrideDefaults = {},
 ): SiteOverrideStore {
+    // 步骤 1：校验目标模式合法性并移除旧条目副本。
     const parsed = parseSiteOverridePattern(pattern);
     if (!parsed) return store;
     const {[parsed.key]: _removed, ...rest} = store;
+
+    // 步骤 2：压缩新覆盖值，为空则删除，新增条目受容量上限约束。
     const compressed = compressSiteOverride(override, defaults);
     if (!compressed) return rest;
     if (!Object.hasOwn(store, parsed.key) && Object.keys(store).length >= SITE_OVERRIDE_LIMITS.entries) return store;

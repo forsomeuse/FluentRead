@@ -18,6 +18,7 @@ export const HARNESS_SESSION_ANSWER_MAX = 16_000;
 const ACTIONS = new Set<HarnessActionId>(['meaning', 'grammar', 'usage', 'practice']);
 const STATUSES = new Set<HarnessStoredTurnStatus>(['streaming', 'completed', 'stopped', 'error']);
 
+/** 清洗会话字符串字段：NFC 归一化、剔除控制字符并按上限裁剪（可选保护 UTF-16 代理对）。 */
 function boundedString(value: unknown, max: number, field: string, required = false, preservePair = true): string {
     if (typeof value !== 'string') {
         if (!required && value === undefined) return '';
@@ -28,6 +29,7 @@ function boundedString(value: unknown, max: number, field: string, required = fa
     return preservePair ? truncateUtf16(normalized, max) : normalized.slice(0, max);
 }
 
+/** 校验并裁剪会话稳定标识字段，仅允许字母、数字、点、下划线、冒号与连字符。 */
 function stableId(value: unknown, field: string): string {
     // ID 必须按原有代码单元切片后校验；不能因字符边界修复而接受旧版拒绝的非法 ID。
     const id = boundedString(value, 200, field, true, false);
@@ -35,6 +37,7 @@ function stableId(value: unknown, field: string): string {
     return id;
 }
 
+/** 校验非负有限时间戳并向下取整为整数毫秒值。 */
 function timestamp(value: unknown, field: string): number {
     if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
         throw new TypeError(`Harness 会话 ${field} 必须是非负有限数字`);
@@ -50,10 +53,13 @@ export function isHarnessStoredTurnStatus(value: unknown): value is HarnessStore
     return typeof value === 'string' && STATUSES.has(value as HarnessStoredTurnStatus);
 }
 
+/** 规范化单条持久化的 Harness 对话轮次并校验状态、字段上限与完成态模型信息。 */
 export function normalizeHarnessStoredTurn(value: HarnessStoredTurn): HarnessStoredTurn {
+    // 步骤 1：校验对象形态及动作/状态枚举合法性。
     if (!isRecord(value)) throw new TypeError('Harness turn 必须是对象');
     if (!isHarnessSessionAction(value.intent)) throw new TypeError('Harness turn intent 无效');
     if (!isHarnessStoredTurnStatus(value.status)) throw new TypeError('Harness turn status 无效');
+    // 步骤 2：清洗标识、问答正文、时间戳及完成态必填的服务/模型字段。
     return {
         id: stableId(value.id, 'turn.id'),
         question: boundedString(value.question, HARNESS_SESSION_QUESTION_MAX, 'turn.question'),
@@ -66,6 +72,7 @@ export function normalizeHarnessStoredTurn(value: HarnessStoredTurn): HarnessSto
     };
 }
 
+/** 规范化完整 Harness 短期会话对象及其全部历史轮次记录。 */
 export function normalizeHarnessSession(value: Omit<HarnessSession, 'turns'> & {turns?: HarnessStoredTurn[]}): HarnessSession {
     if (!isRecord(value)) throw new TypeError('Harness 会话必须是对象');
     if (!isHarnessSessionAction(value.intent)) throw new TypeError('Harness 会话 intent 无效');
