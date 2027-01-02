@@ -134,8 +134,6 @@
   "deleteAccount.token": "DELETE",
   "deleteAccount.placeholder": "Tapez « {token} » pour confirmer",
   "deleteAccount.submit": "Supprimer",
-  "common.cancel": "Annuler",
-  "common.close": "Fermer",
   "error.INVALID_OTP": "Code invalide ou expiré.",
   "error.RATE_LIMITED": "Trop de tentatives. Réessayez plus tard.",
   "error.UNAUTHORIZED": "Session expirée. Reconnectez-vous.",

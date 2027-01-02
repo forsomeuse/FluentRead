@@ -1211,6 +1211,7 @@ export const zhCNMessages = {
     'metadata.optionsTitle': '流畅阅读 · 设置',
     'metadata.popupTitle': '流畅阅读',
     'metadata.documentTitle': '流畅阅读 · 文档翻译',
+    'metadata.sidepanelTitle': '翻译中心',
     'document.fileLimitNote': '支持单个文件，最大 {size} · 文件不会上传到流畅阅读服务器',
     'document.progressSegments': '{completed} / {total} 个片段',
     'document.pageCount': '{count} 页',

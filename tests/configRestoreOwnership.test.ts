@@ -56,7 +56,7 @@ vi.mock('@/src/core/config/diff', async original => {
 });
 vi.mock('@/src/ui/i18n', async () => {
   const {ref}=await import('vue');
-  return {useUiI18n:()=>({language:ref('zh-CN'),t:(key:string)=>key,translateLegacy:(text:string)=>text})};
+  return {useUiI18n:()=>({language:ref('zh-CN'),t:(key:string,params?:Record<string,unknown>)=>key==='settingsUx.history.snapshotAria'?`查看自动设置快照 b${params?.version}，${params?.summary}，${params?.time}`:key==='settingsUx.history.entryAria'?`${params?.title}，v${params?.version}，${params?.time}`:key,translateLegacy:(text:string)=>text})};
 });
 vi.mock('@/src/platform/storage/configStorageRuntime', () => ({configStorage:{writeOwner:false,getItem:async()=>null,setItem:async()=>undefined,removeItem:async()=>undefined,watch:()=>()=>{}}}));
 vi.mock('element-plus', () => ({ElMessage:{success:(...args:unknown[])=>ports.messages('success',...args),error:(...args:unknown[])=>ports.messages('error',...args)},ElMessageBox:{confirm:(...args:unknown[])=>ports.globalConfirm(...args),close:(...args:unknown[])=>ports.globalClose(...args)}}));

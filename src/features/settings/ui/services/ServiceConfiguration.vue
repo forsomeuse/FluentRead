@@ -189,7 +189,7 @@
         <FieldHelp :content="t('settings.services.deepl.planHelp')">
           <template #content>
             <p>{{ t('settings.services.deepl.planHelp') }}</p>
-            <p data-deepl-endpoint>{{ t('settings.services.deepl.endpoint') }}：<code>{{ deeplEndpoint }}</code></p>
+            <p data-deepl-endpoint>{{ t('settings.services.deepl.endpoint') }}{{ t('uiCraft.colon') }}<code>{{ deeplEndpoint }}</code></p>
           </template>
         </FieldHelp>
       </div>
@@ -1427,7 +1427,7 @@ async function refreshModels(): Promise<void> {
     const response = await fetchCatalogModelsForService(targetService, controller.signal, keyIndex)
     if (!isCurrent()) return
     if (!response?.success) {
-      throw normalizeDiagnostic(response?.diagnostic) || new Error(response?.error || '刷新模型列表失败')
+      throw normalizeDiagnostic(response?.diagnostic) || new Error(response?.error || t('featureModels.refreshFailed'))
     }
     if (response.supported === false) {
       modelRefreshState.value = 'idle'

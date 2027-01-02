@@ -576,7 +576,7 @@ function formatError(failure: unknown): string {
     ? t(failure.errorKey, failure.params)
     : failure instanceof Error
       ? translateLegacy(failure.message)
-      : translateLegacy('同步未完成，请重试');
+      : t('settings.sync.incomplete');
 }
 function sameLearningScope(left: LearningSyncScope, right: LearningSyncScope): boolean {
   return left.includeVocabulary === right.includeVocabulary

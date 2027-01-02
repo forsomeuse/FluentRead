@@ -134,8 +134,6 @@
   "deleteAccount.token": "DELETE",
   "deleteAccount.placeholder": "Escribe «{token}» para confirmar",
   "deleteAccount.submit": "Eliminar cuenta",
-  "common.cancel": "Cancelar",
-  "common.close": "Cerrar",
   "error.INVALID_OTP": "Código inválido o caducado.",
   "error.RATE_LIMITED": "Demasiadas solicitudes. Espera un momento.",
   "error.UNAUTHORIZED": "Sesión caducada. Inicia sesión de nuevo.",

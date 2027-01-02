@@ -35,7 +35,7 @@ vi.mock('@/src/ui/i18n', () => ({
   useUiI18n: () => ({
     language: runtime.ref('zh-CN'),
     t: (key: string, params?: Record<string, string | number>) => {
-      const template = (settingsUxPolishChineseMessages as Record<string, string>)[key] ?? key;
+      const template = ({...settingsUxPolishChineseMessages, 'uiCraft.colon': '：'} as Record<string, string>)[key] ?? key;
       return template.replace(/\{([a-zA-Z0-9_]+)\}/gu, (placeholder, name) =>
         params?.[name] === undefined ? placeholder : String(params[name]));
     },

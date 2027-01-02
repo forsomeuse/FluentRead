@@ -69,7 +69,7 @@ vi.mock('@/src/ui/components/UiSelect.vue', () => ({
     ]),
   },
 }));
-vi.mock('@/src/ui/i18n', () => ({useUiI18n: () => ({language: runtime.ref('zh-CN'), t: (key: string) => key})}));
+vi.mock('@/src/ui/i18n', () => ({useUiI18n: () => ({language: runtime.ref('zh-CN'), t: (key: string, params?: Record<string, unknown>) => key === 'uiCraft.materials.showMore' ? `显示更多材料（${params?.shown} / ${params?.total}）` : key})}));
 vi.mock('@/src/ui/dateFormat', () => ({useRenderDateFormatter: () => () => '10/15'}));
 async function mount(options: {openBackup?:boolean;supportsSpill?:boolean;shown?: import('vue').Ref<boolean>; list?: (...args: any[]) => Promise<MaterialRecord[]>; session?: (...args: any[]) => Promise<unknown>; update?: (...args: any[]) => Promise<MaterialRecord>; memories?: () => Promise<unknown[]>; getEntry?: (message: unknown) => Promise<unknown>; surface?: ReturnType<typeof parseHTML>} = {}) {
   let items = [record(),record('b')]; let listener: ((message: unknown) => void) | undefined;

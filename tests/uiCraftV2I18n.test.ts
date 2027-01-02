@@ -41,14 +41,17 @@ const REQUIRED_KEYS = [
 describe('src/core/i18n/messages/uiCraftV2', () => {
   it('provides exact key parity and non-empty localized copy across all 8 locales', () => {
     const baseKeys = Object.keys(uiCraftV2ChineseMessages).sort();
-    expect(baseKeys).toEqual([...REQUIRED_KEYS].sort());
+    for (const key of REQUIRED_KEYS) {
+      expect(baseKeys).toContain(key);
+    }
 
     for (const locale of LOCALES) {
       const bundle = uiCraftV2Messages[locale];
       expect(Object.keys(bundle).sort(), `key mismatch in ${locale}`).toEqual(baseKeys);
-      for (const key of REQUIRED_KEYS) {
-        expect(bundle[key].trim().length, `empty value for ${locale}:${key}`).toBeGreaterThan(0);
-        expect(evolutionFeaturesMessages[locale][key]).toBe(bundle[key]);
+      for (const key of baseKeys) {
+        const typedKey = key as keyof typeof bundle;
+        expect(bundle[typedKey].trim().length, `empty value for ${locale}:${key}`).toBeGreaterThan(0);
+        expect(evolutionFeaturesMessages[locale][typedKey]).toBe(bundle[typedKey]);
       }
       if (locale !== 'en-US') {
         expect(bundle['uiCraft.dropzone.browseButton'], `untranslated browseButton in ${locale}`).not.toBe(

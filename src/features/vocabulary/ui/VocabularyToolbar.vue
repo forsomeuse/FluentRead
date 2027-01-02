@@ -188,7 +188,7 @@
         >
           <summary :aria-label="lc['saved.filterTip']" :title="lc['saved.filterTip']">
             <UiIcon name="filter" :size="15" />
-            <span v-if="advancedFilterActive" class="filter-dot" aria-label="已调整筛选" />
+            <span v-if="advancedFilterActive" class="filter-dot" :aria-label="t('learningUx.filtersAdjusted')" />
           </summary>
           <div class="filter-panel">
             <label>{{ lc['saved.statusLabel'] }}</label>

@@ -80,9 +80,9 @@ import 'element-plus/es/components/color-picker/style/css'
 import {FOCUS_AFTER_TRAPPED} from 'element-plus/es/components/focus-trap/index'
 import English from 'element-plus/es/locale/lang/en'
 import type {Language, TranslatePair} from 'element-plus/es/locale'
-import type {UiLanguage} from '@/src/core/i18n/language'
 import {normalizeTranslationColor, type TranslationColorSwatch} from '@/src/core/config/translationAppearance'
 import {useUiI18n} from '@/src/ui/i18n'
+import {getElementPlusColorPickerClearLabel} from '@/src/ui/i18n/elementPlusLocale'
 import {ShadowColorPicker as ElColorPicker} from '@/src/ui/shadowColorPicker'
 
 const props = defineProps<{
@@ -100,23 +100,13 @@ const emit = defineEmits<{
 const {t, language} = useUiI18n()
 const {locale: inheritedVendorLocale} = useLocale()
 // 锁版本公开词条适配；只覆盖当前取色器两项，不改变父级或全局 vendor 配置。
-const pickerClearLabels = {
-  'zh-CN': '清空',
-  'zh-TW': '清空',
-  'en-US': 'Clear',
-  'ja-JP': 'クリア',
-  'ko-KR': '초기화',
-  'fr-FR': 'Effacer',
-  'ru-RU': 'Очистить',
-  'es-ES': 'Despejar',
-} as const satisfies Readonly<Record<UiLanguage, string>>
 const pickerLocale = computed<Language>(() => {
   const inherited = inheritedVendorLocale.value
   const section = inherited.el.colorpicker
   return {...inherited, name: language.value, el: {...inherited.el, colorpicker: {
     ...(English.el.colorpicker as TranslatePair),
     ...(section && typeof section === 'object' && !Array.isArray(section) ? section : {}),
-    confirm: t('common.confirm'), clear: pickerClearLabels[language.value],
+    confirm: t('common.confirm'), clear: getElementPlusColorPickerClearLabel(language.value),
   }}}
 })
 const PickerLocale = defineComponent({

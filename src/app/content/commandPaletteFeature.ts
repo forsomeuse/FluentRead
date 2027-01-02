@@ -24,7 +24,7 @@ import {
     resolveReservedVideoSubtitleModeHotkey,
     videoSubtitleModeHotkeyDisplayName,
 } from '@/src/core/config/videoSubtitleShortcut';
-import {normalizeUiLanguage, translate, translateLegacyText, type UiLanguage} from '@/src/core/i18n';
+import {DEFAULT_UI_LANGUAGE, hasUiLanguageBundle, normalizeUiLanguage, translate, translateLegacyText, type UiLanguage} from '@/src/core/i18n';
 import {translateServiceLabel} from '@/src/core/i18n/serviceLabels';
 import {translationLanguageOptions} from '@/src/core/language/catalog';
 import {getSiteBaseDomain, isAlwaysTranslateSite, isExtensionDisabledOnSite} from '@/src/core/site-rules/domain';
@@ -77,7 +77,8 @@ function formatConfiguredShortcut(hotkey: string | undefined, customHotkey: stri
 }
 
 function localizeServiceLabel(rawLabel: string, uiLanguage: UiLanguage): string {
-    return translateServiceLabel(rawLabel, uiLanguage) ?? translateLegacyText(rawLabel, uiLanguage);
+    const activeLanguage = hasUiLanguageBundle(uiLanguage) ? uiLanguage : DEFAULT_UI_LANGUAGE;
+    return translateServiceLabel(rawLabel, activeLanguage) ?? translateLegacyText(rawLabel, activeLanguage);
 }
 
 function listAllServiceOptions(config: Config) {

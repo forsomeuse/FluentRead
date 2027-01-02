@@ -98,7 +98,7 @@ const recognitionUse = computed(() => {
   return forManga ? '用于漫画翻译' : null;
 });
 const inpaintingState = computed(() => !status.value ? '正在检查' : status.value.inpaintingReady ? '已就绪' : '需要时下载');
-const stageLabels={idle:'等待中',preparing:'正在准备…',initializing:'正在初始化本地模型…',recognizing:'正在处理图片',completed:'已完成',canceled:'已取消',error:'失败'} as const;
+const stageLabels=computed(()=>({idle:t('ocr.packs.state.queued'),preparing:t('ocr.packs.preparing'),initializing:'正在初始化本地模型…',recognizing:'正在处理图片',completed:'已完成',canceled:'已取消',error:'失败'} as const));
 const busy=ref(false),error=ref(''),statusError=ref(''),confirmingRemove=ref(false),detailsOpen=ref(false),removeButton=ref<HTMLButtonElement>(),cancelRemoveButton=ref<HTMLButtonElement>();
 const downloading=computed(()=>['downloading','verifying'].includes(status.value?.download?.phase??''));
 const phaseLabel=computed(()=>({downloading:'正在下载漫画模型',verifying:'正在校验漫画模型',paused:'漫画模型下载已暂停',error:'漫画模型下载未完成'}[status.value?.download?.phase??'downloading']));

@@ -76,7 +76,7 @@ vi.mock('@/src/features/share-card/public', () => ({isShareCardMounted: () => se
 vi.mock('@/src/features/selection-translation/content/selectionTtsContentController', () => ({createSelectionTtsContentController: (...args: unknown[]) => selectionPorts.modules['@/src/features/selection-translation/content/selectionTtsContentController'].createSelectionTtsContentController(...args)}));
 vi.mock('@/src/features/selection-translation/content/contextMenuBridge', () => ({setSelectionContextMenuHandler: (...args: unknown[]) => selectionPorts.modules['@/src/features/selection-translation/content/contextMenuBridge'].setSelectionContextMenuHandler(...args)}));
 vi.mock('@/src/features/selection-translation/pageZoom', async original => ({...await original<typeof import('@/src/features/selection-translation/pageZoom')>(), normalizeSelectionPageZoom: () => 1}));
-vi.mock('@/src/ui/i18n', () => ({useUiI18n: () => ({t: (key: string) => key, translateLegacy: (text: string) => text})}));
+vi.mock('@/src/ui/i18n', () => ({useUiI18n: () => ({t: (key: string) => key === 'translationStats.errorKind.authentication' ? '密钥或权限无效' : key, translateLegacy: (text: string) => text})}));
 const materialPorts = vi.hoisted(() => ({generation: vi.fn(), capture: vi.fn()}));
 vi.mock('@/src/features/vocabulary/materialClient', () => ({materialGeneration: materialPorts.generation, materialCapture: materialPorts.capture}));
 const {createSelectionTtsContentController} = await vi.importActual<typeof import('@/src/features/selection-translation/content/selectionTtsContentController')>('@/src/features/selection-translation/content/selectionTtsContentController');

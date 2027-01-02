@@ -31,7 +31,7 @@
             type="button"
             class="version-entry"
             :class="{ current: entry.version === currentHistoryVersion }"
-            :aria-label="`${title}，v${entry.version}，${formatTime(entry.savedAt)}`"
+            :aria-label="t('settingsUx.history.entryAria', {title, version: entry.version, time: formatTime(entry.savedAt)})"
             @click="openHistoryPreview(entry)"
           >
             <span class="version-badge">v{{ entry.version }}</span>
@@ -71,7 +71,7 @@
             :key="entry.version"
             type="button"
             class="version-entry"
-            :aria-label="`查看自动设置快照 b${entry.version}，${snapshotSummary(entry.config)}，${formatTime(entry.savedAt)}`"
+            :aria-label="t('settingsUx.history.snapshotAria', {version: entry.version, summary: snapshotSummary(entry.config), time: formatTime(entry.savedAt)})"
             @click="openBackupPreview(entry)"
           >
             <span class="version-badge backup">b{{ entry.version }}</span>

@@ -975,7 +975,7 @@ watch(() => presentation.value.toolsDisplay, () => {
   left: 0;
   width: var(--fr-ball-size);
   height: var(--fr-ball-size);
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-family: var(--fr-font-sans);
   font-kerning: normal;
   font-optical-sizing: auto;
   text-autospace: normal;

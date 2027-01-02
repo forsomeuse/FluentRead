@@ -731,5 +731,20 @@
   "当前模型是否启用 Thinking": "Activer Thinking pour le modèle actuel",
   "词典词形：": "Forme du dictionnaire : ",
   "例句：": "Exemple : ",
-  "译：": "Traduction : "
+  "译：": "Traduction : ",
+  "B站翻译 · 免费": "Traduction Bilibili · Gratuit",
+  "脚本服务已添加": "Service de script ajouté",
+  "脚本服务已删除": "Service de script supprimé",
+  "无法打开快捷面板": "Impossible d’ouvrir le panneau rapide",
+  "本地识别失败": "Échec de la reconnaissance locale",
+  "字幕生成已中断，请重试": "La génération des sous-titres a été interrompue. Réessayez.",
+  "同步未完成，请重试": "Synchronisation inachevée. Réessayez.",
+  "等待中": "En attente",
+  "正在准备…": "Préparation…",
+  "解释保存失败，请重试": "Impossible d’enregistrer l’explication. Réessayez.",
+  "刷新模型列表失败": "Échec de l’actualisation de la liste des modèles",
+  "密钥或权限无效": "Clé ou autorisations invalides",
+  "读音暂不可用": "Annotation de lecture indisponible",
+  "无法打开原网页": "Impossible d’ouvrir la page d’origine",
+  "收藏导入失败": "Échec de l’importation des favoris"
 }

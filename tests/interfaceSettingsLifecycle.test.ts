@@ -20,10 +20,16 @@ let app: import('vue').App, state: Record<string, any>
 let props: {config: Record<string, any>; active: boolean; activePanel?: string}, visible: import('vue').Ref<boolean>
 let cache: import('vue').Ref<string[]>, status: import('vue').Ref<{font: string; status: string}>
 let uiLanguageRef: import('vue').Ref<string> | undefined
+let uiBundleRevisionRef: import('vue').Ref<number> | undefined
+const loadedUiBundles = new Set<string>(['zh-CN'])
 let capabilities: {browser: string}
 const feedback = vi.fn(), clear = vi.fn(), refresh = vi.fn(), retry = vi.fn()
 vi.mock('element-plus', () => ({ElMessage: (...args: unknown[]) => feedback(...args)}))
-vi.mock('@/src/ui/i18n', () => ({useUiI18n: () => ({get language() {return uiLanguageRef}, t: (key: string) => key, translateLegacy: (text: string) => text})}))
+vi.mock('@/src/core/i18n', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/src/core/i18n')>()
+  return {...actual, hasUiLanguageBundle: (lang: string) => loadedUiBundles.has(lang)}
+})
+vi.mock('@/src/ui/i18n', () => ({useUiI18n: () => ({get language() {return uiLanguageRef}, get bundleRevision() {return uiBundleRevisionRef}, t: (key: string) => key, translateLegacy: (text: string) => text})}))
 vi.mock('@/src/platform/browser/capabilities', () => ({get browserCapabilities() {return capabilities}}))
 vi.mock('@/src/ui/interfaceAppearance', () => ({
   get availableInterfaceFonts() {return cache},get cachedInterfaceFonts() {return cache},get interfaceFontLoadState() {return status},
@@ -709,17 +715,35 @@ it('InterfaceSkinPreview 在非悬停时优先显示自定义随机状态标签�
     expect(previewRoot.querySelector('.skin-stage-status')?.textContent).toContain('今日随机')
     expect(previewRoot.querySelector('.skin-stage-chip.is-mono')?.textContent).toBe('320px')
     uiLanguageRef = runtime.ref('en-US')
+    uiBundleRevisionRef = runtime.ref(0)
+    loadedUiBundles.add('en-US')
     const widenedRoot = mountPoint()
     const widenedApp = createTestRenderer().createApp({render: () => runtime.h(ActualPreview, previewProps)})
     widenedApp.config.warnHandler = () => {}
     widenedApp.mount(widenedRoot)
     await settle()
     expect(widenedRoot.querySelector('.skin-stage-chip.is-mono')?.textContent).toBe('380px')
+    // 离线 delta-v1 未加载时回退到皮肤默认宽度 320px，语言包到达触发 bundleRevision 更新后再拓宽。
+    loadedUiBundles.delete('ko-KR')
+    uiLanguageRef.value = 'ko-KR'
+    await settle()
+    expect(widenedRoot.querySelector('.skin-stage-chip.is-mono')?.textContent).toBe('320px')
+    loadedUiBundles.add('ko-KR')
+    uiBundleRevisionRef.value += 1
+    await settle()
+    expect(widenedRoot.querySelector('.skin-stage-chip.is-mono')?.textContent).toBe('380px')
+    loadedUiBundles.add('ru-RU')
+    uiLanguageRef.value = 'ru-RU'
+    await settle()
+    expect(widenedRoot.querySelector('.skin-stage-chip.is-mono')?.textContent).toBe('400px')
     uiLanguageRef.value = 'zh-CN'
     await settle()
     expect(widenedRoot.querySelector('.skin-stage-chip.is-mono')?.textContent).toBe('320px')
     widenedApp.unmount()
     uiLanguageRef = undefined
+    uiBundleRevisionRef = undefined
+    loadedUiBundles.clear()
+    loadedUiBundles.add('zh-CN')
     previewProps.previewing = true
     await settle()
     expect(previewRoot.querySelector('.skin-stage-status')?.textContent).toContain('settings.interface.skinStudio.previewing')

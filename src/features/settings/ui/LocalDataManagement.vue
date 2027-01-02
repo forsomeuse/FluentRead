@@ -107,7 +107,7 @@
           <article :class="{ muted: importSummary.vocabularyEntries === 0 && pendingImport.kind !== 'complete' }">
             <span>单词本</span>
             <strong>{{ importSummary.vocabularyEntries }} 个词条</strong>
-            <small>{{ importSummary.vocabularyReviewLogs }} 条复习日志 · 已有词条不会重复</small>
+            <small>{{ t('settingsUx.backup.reviewLogsSummary', {count: importSummary.vocabularyReviewLogs}) }}</small>
           </article>
           <article :class="{ muted: importSummary.modelUsageEvents === 0 && pendingImport.kind !== 'complete' }">
             <span>模型用量</span>

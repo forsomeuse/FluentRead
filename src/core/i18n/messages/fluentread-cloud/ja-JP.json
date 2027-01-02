@@ -134,8 +134,6 @@
   "deleteAccount.token": "DELETE",
   "deleteAccount.placeholder": "「{token}」を入力して確認",
   "deleteAccount.submit": "完全削除",
-  "common.cancel": "キャンセル",
-  "common.close": "閉じる",
   "error.INVALID_OTP": "コードが無効または期限切れです。",
   "error.RATE_LIMITED": "リクエストが多すぎます。しばらくお待ちください。",
   "error.UNAUTHORIZED": "セッションが切れました。再ログインしてください。",

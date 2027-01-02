@@ -1994,7 +1994,7 @@ async function requestTranslation(request: SelectionContentRequest): Promise<voi
     }
     error.value = code === BROWSER_TRANSLATION_PREPARATION_REQUIRED || code === BROWSER_TRANSLATION_UNAVAILABLE
       ? t(`diagnostics.${code}.detail`)
-      : kind === 'authentication' ? '密钥或权限无效' : '翻译失败，请重试';
+      : kind === 'authentication' ? t('translationStats.errorKind.authentication') : translateLegacy('翻译失败，请重试');
     authenticationError.value = kind === 'authentication' ? {request, requestId, service: requestedService} : null;
   } finally {
     if (translationAbortController === controller) translationAbortController = null;

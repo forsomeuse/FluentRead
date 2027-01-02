@@ -6,7 +6,15 @@
  */
 import {normalizeUiLanguage} from '../language';
 import type {UiLanguage} from '../types';
-import chinese from './learning-center/zh-CN.json';
+import sharedCommonZhCN from './shared-common/zh-CN.json';
+import sharedCommonZhTW from './shared-common/zh-TW.json';
+import sharedCommonEnUS from './shared-common/en-US.json';
+import sharedCommonJaJP from './shared-common/ja-JP.json';
+import sharedCommonKoKR from './shared-common/ko-KR.json';
+import sharedCommonFrFR from './shared-common/fr-FR.json';
+import sharedCommonRuRU from './shared-common/ru-RU.json';
+import sharedCommonEsES from './shared-common/es-ES.json';
+import chineseJson from './learning-center/zh-CN.json';
 import traditionalChinese from './learning-center/zh-TW.json';
 import english from './learning-center/en-US.json';
 import japanese from './learning-center/ja-JP.json';
@@ -15,6 +23,8 @@ import french from './learning-center/fr-FR.json';
 import russian from './learning-center/ru-RU.json';
 import spanish from './learning-center/es-ES.json';
 
+const chinese = {...sharedCommonZhCN, ...chineseJson};
+
 export type LearningCenterMessageKey = keyof typeof chinese;
 export type LearningCenterCatalog = Readonly<Record<LearningCenterMessageKey, string>>;
 
@@ -22,13 +32,13 @@ export const learningCenterChineseMessages: LearningCenterCatalog = chinese;
 
 export const learningCenterMessages: Readonly<Record<UiLanguage, LearningCenterCatalog>> = {
     'zh-CN': chinese,
-    'zh-TW': traditionalChinese,
-    'en-US': english,
-    'ja-JP': japanese,
-    'ko-KR': korean,
-    'fr-FR': french,
-    'ru-RU': russian,
-    'es-ES': spanish,
+    'zh-TW': {...sharedCommonZhTW, ...traditionalChinese},
+    'en-US': {...sharedCommonEnUS, ...english},
+    'ja-JP': {...sharedCommonJaJP, ...japanese},
+    'ko-KR': {...sharedCommonKoKR, ...korean},
+    'fr-FR': {...sharedCommonFrFR, ...french},
+    'ru-RU': {...sharedCommonRuRU, ...russian},
+    'es-ES': {...sharedCommonEsES, ...spanish},
 };
 
 /** 按归一化后的界面语言返回对应的学习中心只读文案目录；未知语言回退简体中文。 */

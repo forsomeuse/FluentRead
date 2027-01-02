@@ -280,10 +280,13 @@ import {
 } from '@/src/features/settings/model/navigation';
 import {scoreSearchFields} from '@/src/features/settings/model/searchScoring';
 import {countModifiedSettings, type ModifiedSettingDestination} from '@/src/features/settings/model/modifiedSettings';
-import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, provide, ref, shallowRef, watch } from 'vue'
+import {localeContextKey} from 'element-plus/es/hooks/use-locale/index'
 import SettingsNavigationIcon from '@/src/features/settings/ui/SettingsNavigationIcon.vue'
 import SettingsSectionNavigation from '@/src/features/settings/ui/components/SettingsSectionNavigation.vue'
+import {DEFAULT_UI_LANGUAGE} from '@/src/core/i18n'
 import {useUiI18n} from '@/src/ui/i18n'
+import {resolveElementPlusLocale} from '@/src/ui/i18n/elementPlusLocale'
 import {
   config as runtimeConfig,
   configReady,
@@ -335,7 +338,12 @@ const aboutLinks = [
   {href: 'https://github.com/Bistutu/FluentRead', icon: 'card', label: 'options.aboutProject', description: 'options.aboutProjectDescription'},
   {href: 'https://github.com/Bistutu/FluentRead/issues', icon: 'info', label: 'options.aboutFeedback', description: 'options.aboutFeedbackDescription'},
 ]
-const {t, translateLegacy} = useUiI18n()
+const {t, translateLegacy, language, bundleRevision} = useUiI18n()
+const elementPlusLocale = computed(() => {
+  void bundleRevision?.value
+  return resolveElementPlusLocale(language?.value ?? DEFAULT_UI_LANGUAGE)
+})
+provide(localeContextKey, elementPlusLocale)
 const query = ref('')
 const searchInput = ref<HTMLInputElement>()
 const searchResultsElement = ref<HTMLElement>()

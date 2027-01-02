@@ -155,7 +155,9 @@ export function createUiI18nContext(): UiI18nContext {
     };
     const translateLegacy = (value: string): string => {
         void bundleRevision.value;
-        return translateServiceLabel(value, language.value) ?? translateLegacyText(value, language.value);
+        // 离线或资源未就绪时统一回退中文，避免 serviceLabels 将非中文名称混入中文回退界面。
+        const activeLanguage = hasUiLanguageBundle(language.value) ? language.value : DEFAULT_UI_LANGUAGE;
+        return translateServiceLabel(value, activeLanguage) ?? translateLegacyText(value, activeLanguage);
     };
 
     async function setLanguage(value: unknown): Promise<boolean> {
@@ -228,6 +230,8 @@ export function createUiI18nContext(): UiI18nContext {
 export interface UiI18nPluginOptions {
     /** 仅用于扩展专属 document 页面；不要传入宿主网页的 body。 */
     documentRoot?: HTMLElement | null;
+    /** 仅同步调用方自有容器（及所在 ShadowRoot 宿主）的 lang 属性，不改动宿主页 documentElement.lang。 */
+    langRoot?: HTMLElement | null;
     /** 仅扫描调用方拥有的 UI 子树；undefined 沿用 documentRoot，null 禁止自动扫描。 */
     uiRoot?: HTMLElement | null;
     /** 扩展专属页面的标题资源 key；不传则只同步 html[lang]。 */
@@ -285,11 +289,17 @@ export function createUiI18nPlugin(options: UiI18nPluginOptions = {}): Plugin {
                 };
             }
             const updateDocumentMetadata = (): void => {
+                // 资源加载中或失败时实际呈现中文，lang 必须与屏幕阅读器读到的回退文案一致。
+                const effectiveLanguage = hasUiLanguageBundle(context.language.value)
+                    ? context.language.value : DEFAULT_UI_LANGUAGE;
+                if (options.langRoot) {
+                    options.langRoot.lang = effectiveLanguage;
+                    const rootNode = options.langRoot.getRootNode();
+                    if ('host' in rootNode) ((rootNode as ShadowRoot).host as HTMLElement).lang = effectiveLanguage;
+                }
                 if (!options.documentRoot) return;
                 const targetDocument = options.documentRoot.ownerDocument;
-                // 资源加载中或失败时实际呈现中文，lang 必须与屏幕阅读器读到的回退文案一致。
-                targetDocument.documentElement.lang = hasUiLanguageBundle(context.language.value)
-                    ? context.language.value : DEFAULT_UI_LANGUAGE;
+                targetDocument.documentElement.lang = effectiveLanguage;
                 if (options.documentTitleKey) {
                     const translated = context.t(options.documentTitleKey);
                     targetDocument.title = translated === options.documentTitleKey

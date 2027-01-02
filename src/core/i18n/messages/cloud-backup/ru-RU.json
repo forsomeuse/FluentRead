@@ -1,8 +1,8 @@
 {
   "messages": {
-    "settings.cloud.title": "Облачная резервная копия",
+    "settings.cloud.title": "Копия в облаке",
     "settings.cloud.description": "Шифрованное резервное копирование и синхронизация настроек между устройствами",
-    "settings.cloud.method": "Способ резервного копирования",
+    "settings.cloud.method": "Способ копирования",
     "settings.cloud.syncNow": "Синхронизировать с {provider}",
     "settings.cloud.syncComplete": "Настройки синхронизированы с {provider}",
     "settings.cloud.unavailable": "Для облачного копирования нужен фоновый процесс расширения. В этой среде используйте локальный файл резервной копии.",
@@ -143,7 +143,7 @@
     "settings.cloud.autoSync.interval6h": "Каждые 6 часов",
     "settings.cloud.autoSync.interval24h": "Каждые 24 часа",
     "settings.cloud.autoSync.runNow": "Выполнить безопасное слияние",
-    "settings.cloud.autoSync.statusIdle": "Автосинхронизация в ожидании",
+    "settings.cloud.autoSync.statusIdle": "Автосинхр. ожидает",
     "settings.cloud.autoSync.statusSynced": "Последняя автосинхронизация прошла успешно",
     "settings.cloud.autoSync.statusConflict": "Обнаружено конфликтов: {count}. Автозапись приостановлена для ручной проверки.",
     "settings.cloud.autoSync.statusLocked": "Автосинхронизация приостановлена: личный ключ шифрования не введён",

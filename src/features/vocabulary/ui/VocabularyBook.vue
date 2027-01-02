@@ -870,7 +870,7 @@ async function importCollection(event: Event): Promise<void> {
     try {
         if (vocabularyImportNeedsConfirmation(file.size)) {
             try {
-                await ElMessageBox.confirm('这个收藏文件较大，读取可能需要一些时间。继续导入吗？', '导入收藏', {confirmButtonText: '继续导入', cancelButtonText: '取消'});
+                await ElMessageBox.confirm(t('learningUx.importLargeConfirm'), t('learningUx.importTitle'), {confirmButtonText: t('learningUx.importContinue'), cancelButtonText: t('common.cancel')});
             } catch {
                 return;
             }
@@ -885,7 +885,7 @@ async function importCollection(event: Event): Promise<void> {
         showToast(`已导入：新增 ${result.inserted} 条，更新 ${result.updated} 条，跳过 ${result.skipped} 条`);
     } catch (cause) {
         if (lifecycle.isActive()) {
-            showToast(cause instanceof SyntaxError ? t('learning.collection.fileReadFailed') : cause instanceof Error ? cause.message : '收藏导入失败');
+            showToast(cause instanceof SyntaxError ? t('learning.collection.fileReadFailed') : cause instanceof Error ? cause.message : t('learning.collection.importFailed'));
         }
     } finally {
         if (lifecycle.isActive()) actionBusy.value = false;

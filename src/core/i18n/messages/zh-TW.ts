@@ -1224,6 +1224,7 @@ export const zhTWMessages: MessageCatalog = {
     'metadata.optionsTitle': '流暢閱讀 · 設定',
     'metadata.popupTitle': '流暢閱讀',
     'metadata.documentTitle': '流暢閱讀 · 文件翻譯',
+    'metadata.sidepanelTitle': '翻譯中心',
     'document.fileLimitNote': '支援單個檔案，最大 {size} · 檔案不會上傳到流暢閱讀伺服器',
     'document.progressSegments': '{completed} / {total} 個片段',
     'document.pageCount': '{count} 頁',

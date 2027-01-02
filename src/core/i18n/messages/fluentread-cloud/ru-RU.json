@@ -134,8 +134,6 @@
   "deleteAccount.token": "DELETE",
   "deleteAccount.placeholder": "Введите «{token}» для подтверждения",
   "deleteAccount.submit": "Удалить навсегда",
-  "common.cancel": "Отмена",
-  "common.close": "Закрыть",
   "error.INVALID_OTP": "Неверный или просроченный код.",
   "error.RATE_LIMITED": "Слишком много запросов. Подождите.",
   "error.UNAUTHORIZED": "Сеанс истёк. Войдите снова.",

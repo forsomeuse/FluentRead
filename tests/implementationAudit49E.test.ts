@@ -41,7 +41,7 @@ vi.mock('@/src/services/config/store', () => ({
         };
     },
 }));
-vi.mock('@/src/ui/i18n', () => ({useUiI18n: () => ({translateLegacy: (s: string) => s, t: (s: string) => s})}));
+vi.mock('@/src/ui/i18n', () => ({useUiI18n: () => ({translateLegacy: (s: string) => s, t: (s: string) => ({'ocr.packs.state.queued': '等待中', 'ocr.packs.preparing': '正在准备…'}[s] ?? s)})}));
 vi.mock('element-plus/es/components/select/style/css', () => ({}));
 vi.mock('element-plus', async () => {
     const {defineComponent, h, provide} = await import('vue');
