@@ -5,12 +5,12 @@
  * 模块边界：组件只修改传入配置，不持久化、不监听网页动作、不处理选区；配置与冲突归 core/config/clickSelection，实际点选由划词内容运行时负责。
  -->
 <template>
-  <SettingsItem label="两点选取" :description="description">
+  <SettingsItem :label="t('settingsUx.clickSelection.label')" :description="description">
     <div class="fr-click-selection-controls">
-      <el-button size="small" :type="hotkeyConflict ? 'danger' : 'default'" :title="hotkeyConflict ? description : '编辑两点选取快捷键'" :disabled="!context.active.value" aria-label="编辑两点选取快捷键" @click="openEditor">
+      <el-button size="small" :type="hotkeyConflict ? 'danger' : 'default'" :title="hotkeyConflict ? description : t('settingsUx.clickSelection.editAria')" :disabled="!context.active.value" :aria-label="t('settingsUx.clickSelection.editAria')" @click="openEditor">
         <kbd data-i18n-ignore>{{ hotkeyDisplayName }}</kbd>
       </el-button>
-      <el-switch :model-value="props.config.selectionClickSelectEnabled" :disabled="!context.active.value" class="settings-toggle" aria-label="两点选取" @change="setEnabled" />
+      <el-switch :model-value="props.config.selectionClickSelectEnabled" :disabled="!context.active.value" class="settings-toggle" :aria-label="t('settingsUx.clickSelection.label')" @change="setEnabled" />
     </div>
   </SettingsItem>
   <CustomHotkeyInput v-if="showEditor" v-model="showEditor" :current-value="props.config.selectionClickSelectHotkey" :validate="validateHotkey" @confirm="editorHandlers.confirm" @cancel="editorHandlers.cancel" />
@@ -23,7 +23,10 @@ import type {Config} from '@/src/core/config/model';
 import {parseHotkey} from '@/src/core/hotkey';
 import {findClickSelectionHotkeyConflict, normalizeClickSelectionHotkey} from '@/src/core/config/clickSelection';
 import {useSettingsActionContext} from '../model/useSettingsActionContext';
+import {useUiI18n} from '@/src/ui/i18n/useUiI18n';
 import SettingsItem from './components/SettingsItem.vue';
+
+const {t} = useUiI18n();
 
 const CustomHotkeyInput = defineAsyncComponent(() => import('@/src/ui/components/CustomHotkeyInput.vue'));
 const props = withDefaults(defineProps<{config: Config; active?: boolean}>(), {active: true});
@@ -37,8 +40,8 @@ const hotkeyDisplayName = computed(() => parseHotkey(normalizeClickSelectionHotk
 const hotkeyConflict = computed(() => props.config.selectionClickSelectEnabled
   ? findClickSelectionHotkeyConflict(props.config, props.config.selectionClickSelectHotkey) : '');
 const description = computed(() => hotkeyConflict.value
-  ? `快捷键已用于${hotkeyConflict.value}，请点击快捷键更换后使用`
-  : '按快捷键后点击起终点即可选词，Esc 取消');
+  ? t('settingsUx.clickSelection.conflictDesc', {owner: hotkeyConflict.value})
+  : t('settingsUx.clickSelection.desc'));
 
 function closeEditor(): void { editorEpoch.value += 1; showEditor.value = false; }
 const openEditor = computed(() => {
@@ -53,10 +56,10 @@ watch(context.revision, closeEditor, {flush: 'sync'});
 function validateHotkey(value: string): string {
   if (value) {
     const parsed = parseHotkey(value);
-    if (!parsed.isValid || parsed.modifiers.length === 0 || parsed.modifiers.includes('meta')) return '请选择带 Ctrl、Alt 或 Shift 的组合键';
+    if (!parsed.isValid || parsed.modifiers.length === 0 || parsed.modifiers.includes('meta')) return t('settingsUx.clickSelection.modifierRequired');
   }
   const owner = findClickSelectionHotkeyConflict(props.config, normalizeClickSelectionHotkey(value));
-  return owner ? `此快捷键已用于${owner}，请更换组合键` : '';
+  return owner ? t('settingsUx.clickSelection.conflictError', {owner}) : '';
 }
 const setEnabled = computed(() => {
   const owns = context.capture();

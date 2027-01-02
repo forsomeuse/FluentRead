@@ -1,6 +1,6 @@
 {
   "messages": {
-    "settings.cloud.title": "Copia de seguridad en la nube",
+    "settings.cloud.title": "Copia en la nube",
     "settings.cloud.description": "Respalda y sincroniza tus ajustes cifrados en la nube entre dispositivos",
     "settings.cloud.method": "Método de copia",
     "settings.cloud.syncNow": "Sincronizar con {provider}",
@@ -143,7 +143,7 @@
     "settings.cloud.autoSync.interval6h": "Cada 6 horas",
     "settings.cloud.autoSync.interval24h": "Cada 24 horas",
     "settings.cloud.autoSync.runNow": "Ejecutar combinación segura",
-    "settings.cloud.autoSync.statusIdle": "Sincronización automática en espera",
+    "settings.cloud.autoSync.statusIdle": "Sincro auto en espera",
     "settings.cloud.autoSync.statusSynced": "Última sincronización automática completada",
     "settings.cloud.autoSync.statusConflict": "Se detectaron {count} conflicto(s). Escritura automática pausada para revisión manual.",
     "settings.cloud.autoSync.statusLocked": "Sincronización automática pausada: la clave personal está bloqueada",

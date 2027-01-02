@@ -18,8 +18,8 @@ export function ensureAppShadowUiDefaults(): void {
     registered = true;
     configureShadowUiDefaults({
         sharedTokensCss: shadowTokensCss,
-        defaultConfigureApp: (app) => {
-            app.use(createUiI18nPlugin({shared: true}));
+        defaultConfigureApp: (app, container) => {
+            app.use(createUiI18nPlugin({shared: true, langRoot: container}));
         },
     });
 }

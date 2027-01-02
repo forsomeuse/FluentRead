@@ -668,5 +668,20 @@
   "当前模型是否启用 Thinking": "Enable Thinking for the current model",
   "词典词形：": "Dictionary form: ",
   "例句：": "Example: ",
-  "译：": "Translation: "
+  "译：": "Translation: ",
+  "B站翻译 · 免费": "Bilibili Translate · Free",
+  "脚本服务已添加": "Script service added",
+  "脚本服务已删除": "Script service deleted",
+  "无法打开快捷面板": "Unable to open quick panel",
+  "本地识别失败": "Local recognition failed",
+  "字幕生成已中断，请重试": "Subtitle generation was interrupted. Try again.",
+  "同步未完成，请重试": "Sync did not complete. Try again.",
+  "等待中": "Waiting",
+  "正在准备…": "Preparing…",
+  "解释保存失败，请重试": "Could not save explanation. Try again.",
+  "刷新模型列表失败": "Failed to refresh model list",
+  "密钥或权限无效": "Invalid key or permissions",
+  "读音暂不可用": "Reading annotation unavailable",
+  "无法打开原网页": "Could not open the original webpage",
+  "收藏导入失败": "Failed to import saved items"
 }

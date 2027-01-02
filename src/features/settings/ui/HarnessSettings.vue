@@ -21,12 +21,12 @@
         <div class="harness-actions">
           <label v-for="action in HARNESS_ACTIONS" :key="action.id" class="harness-action" :class="{selected: config.harness.actions.includes(action.id), unavailable: !isReadingActionSupported(effectiveModel.service, action.id)}">
             <input type="checkbox" :checked="config.harness.actions.includes(action.id)" :disabled="action.id === 'meaning' || !isReadingActionSupported(effectiveModel.service, action.id)" @change="toggleAction(action.id)" />
-            <span><strong>{{ action.label }}<em v-if="action.id === 'meaning'">固定显示</em></strong><small>{{ isReadingActionSupported(effectiveModel.service, action.id) ? action.description : '当前服务暂不支持' }}</small></span>
+            <span><strong>{{ action.label }}<em v-if="action.id === 'meaning'">{{ t('settingsUx.harness.alwaysShown') }}</em></strong><small>{{ isReadingActionSupported(effectiveModel.service, action.id) ? action.description : '当前服务暂不支持' }}</small></span>
           </label>
         </div>
       </SettingsItem>
 
-      <SettingsItem class="harness-default-action" label="默认学习动作">
+      <SettingsItem class="harness-default-action" :label="t('settingsUx.harness.defaultAction')">
         <el-select v-model="effectiveDefaultAction" class="harness-select" aria-label="默认动作">
           <el-option v-for="action in visibleActions" :key="action.id" :label="action.label" :value="action.id" />
         </el-select>
@@ -44,7 +44,7 @@
         <SegmentedControl v-model="config.harness.contextMode" :options="contextModeOptions" label="上下文范围" />
       </SettingsItem>
 
-      <SettingsItem v-if="config.harness.contextMode === 'paragraph'" label="段落长度上限">
+      <SettingsItem v-if="config.harness.contextMode === 'paragraph'" :label="t('settingsUx.harness.maxContextChars')">
         <SettingsNumberInput v-model="config.harness.maxContextChars" unit="字符" :min="500" :max="4000" :step="100" aria-label="上下文上限" />
       </SettingsItem>
 
@@ -87,7 +87,7 @@ const {t, translateLegacy} = useUiI18n();
 const activeService = computed(() => config.value.harness.service || config.value.service);
 const activeServiceLabel = computed(() => {
   const id = activeService.value;
-  if (id === services.bilibili) return 'B站翻译 · 免费';
+  if (id === services.bilibili) return t('settingsUx.harness.bilibiliFree');
   const builtin = options.services.find(item => item.value === id);
   if (builtin) return translateLegacy(builtin.label);
   return getCustomOpenAIProviderLabel(config.value.customOpenAIProviders, id) || id;
@@ -101,7 +101,7 @@ const effectiveServiceSupportsHarness = computed(() => isReadingService(activeSe
 const effectiveModel = computed(() => resolveHarnessModel(config.value));
 const isBilibiliReading = computed(() => effectiveModel.value.service === services.bilibili);
 const modelDescription = computed(() => isBilibiliReading.value
-  ? `${activeServiceLabel.value} · 免费基础读懂/用法；${t('settings.serviceManagedInGeneral')}`
+  ? t('settingsUx.harness.bilibiliModelDesc', {service: activeServiceLabel.value, managed: t('settings.serviceManagedInGeneral')})
   : `${activeServiceLabel.value} · ${t('settings.serviceManagedInGeneral')}`);
 const visibleActions = computed(() => HARNESS_ACTIONS.filter((action) => config.value.harness.actions.includes(action.id) && isReadingActionSupported(effectiveModel.value.service, action.id)));
 const effectiveDefaultAction = computed({

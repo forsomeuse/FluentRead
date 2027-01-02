@@ -53,6 +53,7 @@ import {
 } from '@/src/core/config/validation';
 import {chatGPTPlanDevelopmentEnabled} from '@/src/platform/chatgpt-plan/buildMode';
 import {useSettingsActionContext} from '../model/useSettingsActionContext';
+import {useUiI18n} from '@/src/ui/i18n/useUiI18n';
 import {useServiceModelOptions} from './services/modelOptions';
 
 export interface CustomProviderDraft {
@@ -83,6 +84,7 @@ export interface UseServiceCatalogActionsOptions {
 }
 
 export function useServiceCatalogActions(options: UseServiceCatalogActionsOptions) {
+    const {translateLegacy} = useUiI18n();
     const {
         config,
         configurationService,
@@ -317,7 +319,7 @@ export function useServiceCatalogActions(options: UseServiceCatalogActionsOption
             if (draft.apiKey) next.token[id] = draft.apiKey;
         });
         configurationService.value = id;
-        ElMessage({message: '脚本服务已添加', type: 'success', grouping: true, duration: 1800});
+        ElMessage({message: translateLegacy('脚本服务已添加'), type: 'success', grouping: true, duration: 1800});
     }
 
     function updateSelectedScriptProvider(patch: Partial<Omit<CustomScriptProvider, 'id'>>): void {
@@ -342,7 +344,7 @@ export function useServiceCatalogActions(options: UseServiceCatalogActionsOption
             next.translationCenterServices = next.translationCenterServices.filter((item) => item !== service);
         });
         configurationService.value = config.value.service;
-        ElMessage({message: '脚本服务已删除', type: 'success', grouping: true, duration: 1800});
+        ElMessage({message: translateLegacy('脚本服务已删除'), type: 'success', grouping: true, duration: 1800});
     }
 
     function deleteSelectedCustomProvider(): void {

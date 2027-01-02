@@ -192,7 +192,7 @@
           class="fr-material-more-btn"
           :disabled="pageLoading || busy"
           @click="showMoreMaterials"
-        >显示更多材料（{{ materials.length }} / {{ matchedMaterials }}）</button>
+        >{{ t('uiCraft.materials.showMore', {shown: materials.length, total: matchedMaterials}) }}</button>
       </nav>
 
       <p v-if="selectedId && !selected && detailLoading" class="fr-material-banner" role="status">

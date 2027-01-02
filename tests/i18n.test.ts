@@ -906,9 +906,6 @@ describe('界面 i18n 契约', () => {
   it('两点选取的设置、起终点和拒绝原因在六种外语中有真实译文', () => {
     const sources = [
       '两点选取',
-      '编辑两点选取快捷键',
-      '按快捷键后点击起终点即可选词，Esc 取消',
-      '请选择带 Ctrl、Alt 或 Shift 的组合键',
       '点击文字起点',
       '点击文字终点',
       '未点中文字，请点击起点',
@@ -918,9 +915,19 @@ describe('界面 i18n 契约', () => {
       '此范围不支持，请换一个终点',
       '额外翻译方案',
     ];
+    const migratedClickKeys = [
+      'settingsUx.clickSelection.editAria',
+      'settingsUx.clickSelection.desc',
+      'settingsUx.clickSelection.modifierRequired',
+    ];
     expect(runtimeFeedbackRows.filter(row => sources.includes(row[0]))).toEqual([]);
     for (const source of sources) expect(correctionRows.filter(row => row[0] === source)).toHaveLength(1);
     for (const language of ['en-US', 'ja-JP', 'ko-KR', 'fr-FR', 'ru-RU', 'es-ES'] as const) {
+      for (const key of migratedClickKeys) {
+        const localized = translate(key, language);
+        expect(localized, `${language}: ${key}`).not.toBe(translate(key, 'zh-CN'));
+        if (language !== 'ja-JP') expect(localized, `${language}: ${key}`).not.toMatch(/[\u3400-\u9fff]/u);
+      }
       for (const source of sources) {
         const localized = translateLegacyText(source, language);
         expect(localized, `${language}: ${source}`).not.toBe(source);
@@ -1105,13 +1112,14 @@ describe('i18n 全量界面扫描', () => {
       'contextMenu.groupPlain', 'contextMenu.standalone', 'contextMenu.withShortcut', 'contextMenu.withLanguage', 'contextMenuSettings.withReason',
       // 快捷键徽标 Alt+←、纯数字计数模板与标准本机回环占位地址跨语言保持原样。
       'paperIndex.returnPill.shortcut', 'writingPrecheck.counter', 'localCompanion.endpointPlaceholder',
-      'settings.services.script.endpointPlaceholder']);
+      'settings.services.script.endpointPlaceholder',
+      'uiCraft.colon', 'settingsUx.history.entryAria', 'popup.siteRule.disableAriaDesc']);
     // “Original” 在法语与西班牙语中拼写与英文相同，视频字幕菜单的短标签沿用该词。
     const videoOriginalLabels = ['video.modeOriginal', 'video.downloadOriginalShort'];
     // Interface 与 Annotations 也是法语原生用词，PDF 菜单沿用紧凑的标准标签。
     const frenchCognates = new Set(['document.pdfReading.theme.auto', 'document.pdfReading.annotations', 'learning.memoryNote', 'document.progressSegments', 'document.pageCount', 'document.pageNumber', 'options.aboutDocs', 'settings.advanced.animations', 'settings.advanced.translationLoadingStyle.minimal.label',
       // Style、Format、Original 同样是自然的法语短标签。
-      'shareCard.style', 'shareCard.format', 'shareCard.original',
+      'shareCard.style', 'shareCard.format', 'shareCard.original', 'popup.openSourceProject',
       // Page、Zoom 与 Original 也是 PDF 阅读器中自然的法语短标签；Pause 与 Original 也是听读条的自然法语标签。
       'document.pdfReading.pageLabel', 'document.pdfReading.pageNumber', 'document.pdfReading.zoom', 'document.pdfReading.original',
       'paperIndex.meta.page', 'paperIndex.meta.occurrences',

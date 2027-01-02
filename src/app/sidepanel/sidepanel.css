@@ -8,7 +8,7 @@
 @import '../../ui/styles/magic-craft.css';
 
 /* Edge 原生侧栏可自动反转页面颜色；only 让浅色与深色都遵守扩展自己的主题。 */
-:root { color-scheme: only light; font-family: var(--interface-font-family, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif); font-synthesis: none; text-autospace: normal; font-optical-sizing: auto; line-height: var(--fr-leading-ui, 1.45); color: var(--ink); background: var(--fr-color-canvas); }
+:root { color-scheme: only light; font-family: var(--interface-font-family, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "PingFang TC", "Hiragino Sans", "Apple SD Gothic Neo", "Microsoft YaHei", "Microsoft JhengHei", "Yu Gothic UI", "Malgun Gothic", sans-serif); font-synthesis: none; text-autospace: normal; font-optical-sizing: auto; line-height: var(--fr-leading-ui, 1.45); color: var(--ink); background: var(--fr-color-canvas); }
 :root.dark { color-scheme: only dark; background: var(--fr-color-canvas); -webkit-font-smoothing: antialiased; }
 * { box-sizing: border-box; }
 html, body, #app { width: 100%; height: 100%; min-width: 0; margin: 0; }
@@ -30,6 +30,16 @@ button { color: inherit; }
 .sidepanel-shell .translation-center.is-sidebar .translation-center-layout { display: flex; flex-direction: column; flex: none; gap: 12px; }
 .sidepanel-shell .translation-center.is-sidebar .translation-input-panel, .sidepanel-shell .translation-center.is-sidebar .translation-results-panel { min-height: 0; padding: 0; gap: 0; border: 0; border-radius: 0; background: transparent; }
 .sidepanel-shell .translation-center.is-sidebar .translation-center-toolbar { margin: 0 0 8px; gap: 6px; }
+:root:not(:lang(zh)) .sidepanel-shell .translation-center.is-sidebar .translation-center-toolbar { gap: 4px; }
+:root:not(:lang(zh)) .sidepanel-shell .translation-center.is-sidebar .translation-center-toolbar .icon-button { width: 26px; height: 30px; }
+:root:not(:lang(zh)) .sidepanel-shell .translation-center.is-sidebar .translation-center-toolbar .fr-select-lite__trigger { gap: 4px; padding: 6px 8px; font-size: var(--fr-text-sm, 12px); }
+:root:not(:lang(zh)) .sidepanel-shell .translation-center.is-sidebar .translation-center-toolbar .fr-select-lite__caret { width: 12px; height: 12px; }
+:root:is(:lang(fr), :lang(ru), :lang(es)) .sidepanel-shell .translation-center.is-sidebar .translation-center-toolbar { align-items: stretch; }
+:root:is(:lang(fr), :lang(ru), :lang(es)) .sidepanel-shell .translation-center.is-sidebar .translation-center-toolbar .icon-button { align-self: center; }
+:root:is(:lang(fr), :lang(ru), :lang(es)) .sidepanel-shell .translation-center.is-sidebar .translation-center-toolbar .language-picker-group { align-items: stretch; }
+:root:is(:lang(fr), :lang(ru), :lang(es)) .sidepanel-shell .translation-center.is-sidebar .translation-center-toolbar .fr-select-lite { display: flex; flex-direction: column; }
+:root:is(:lang(fr), :lang(ru), :lang(es)) .sidepanel-shell .translation-center.is-sidebar .translation-center-toolbar .fr-select-lite__trigger { flex: 1; height: 100%; padding-block: 5px; }
+:root:is(:lang(fr), :lang(ru), :lang(es)) .sidepanel-shell .translation-center.is-sidebar .translation-center-toolbar .fr-select-lite__label { overflow: visible; text-overflow: clip; white-space: normal; overflow-wrap: break-word; line-height: 1.25; }
 .sidepanel-shell .translation-center.is-sidebar .translation-editor, .sidepanel-shell .translation-center.is-sidebar .translation-editor textarea { min-height: 128px; height: 144px; flex: none; }
 .sidepanel-shell .translation-center.is-sidebar .translation-editor textarea { padding: 10px 36px 10px 12px; line-height: var(--fr-leading-body, 1.6); }
 :root:lang(zh) .sidepanel-shell .translation-center.is-sidebar .translation-editor textarea { line-height: var(--fr-leading-cjk, 1.75); }

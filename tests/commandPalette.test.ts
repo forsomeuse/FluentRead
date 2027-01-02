@@ -2020,6 +2020,39 @@ describe('CommandPalette.vue 真实组件、runtime 与 commandPaletteFeature �
         unsubscribe();
         await Promise.all([authorityApp.flushConfigHistory(), contentApp.flushConfigHistory()]);
     });
+
+    it('未注册语言包时命令面板服务标签回退中文而不泄漏 serviceLabels', async () => {
+        const {createCommandPaletteContentFeature} = await import('@/src/app/content/commandPaletteFeature');
+        const runtime = await import('@/src/features/command-palette/content/runtime');
+        const {registerUiLanguageBundle} = await import('@/src/core/i18n');
+        const {services} = await import('@/src/core/config/catalog');
+        const cfg = normalizeConfig({uiLanguage: 'ko-KR', service: services.freeTranslation});
+        let openedPayload: any = null;
+        createVueShadowUiMock.mockResolvedValue({
+            shadowHost: {isConnected: true},
+            remove: vi.fn(),
+            mounted: {
+                instance: {
+                    open: (payload: any) => { openedPayload = payload; },
+                    close: vi.fn(),
+                    isOpen: () => false,
+                },
+            },
+        });
+        const feature = createCommandPaletteContentFeature({isInvalid: false} as any, cfg, {browser: 'chrome', areaTranslation: true} as any);
+        feature.mount({} as any);
+        await runtime.openCommandPalette();
+        const fallbackChoices = openedPayload.resolveSubmenu('switch-service')?.choices ?? [];
+        const fallbackFree = fallbackChoices.find((item: any) => item.id === services.freeTranslation);
+        expect(fallbackFree?.title).toBe('免费翻译服务组合');
+
+        registerUiLanguageBundle('ko-KR', {messages: {}, legacyText: {}, legacyPatterns: {early: [], late: []}});
+        await runtime.openCommandPalette();
+        const loadedChoices = openedPayload.resolveSubmenu('switch-service')?.choices ?? [];
+        const loadedFree = loadedChoices.find((item: any) => item.id === services.freeTranslation);
+        expect(loadedFree?.title).toBe('무료 번역 조합');
+        feature.unmount!();
+    });
 });
 
 describe('CommandPaletteSettings 真实 Vue 组件行为与快捷键冲突校验', () => {

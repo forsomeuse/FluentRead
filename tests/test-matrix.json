@@ -831,7 +831,10 @@
       "tests/imageTranslationBackendAudit.test.ts",
       "tests/inpaintingPipelineAudit.test.ts",
       "tests/layoutRenderingAudit.test.ts",
-      "tests/ocrPipelineAudit.test.ts"
+      "tests/ocrPipelineAudit.test.ts",
+      "tests/elementPlusLocale.test.ts",
+      "tests/uiI18nShadowLang.test.ts",
+      "tests/i18nUiCopyBudget.test.ts"
     ],
     "functional": [
       "tests/affectedTests.test.ts",

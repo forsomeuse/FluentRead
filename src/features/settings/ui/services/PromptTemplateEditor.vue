@@ -20,7 +20,7 @@
           <FieldHelp :content="definition.description" />
         </div>
       </div>
-      <span class="prompt-template-limit">{{ props.limitLabel || `最多 ${maxLength} 字符` }}</span>
+      <span class="prompt-template-limit">{{ props.limitLabel || t('settingsUx.prompt.maxChars', {count: maxLength}) }}</span>
     </header>
 
     <!-- 组合期间由原生节点保管临时文本，其他响应式更新不能回填旧草稿。 -->
@@ -30,7 +30,7 @@
       :key="`${revision}:${nodeRevision}`"
       :value="isComposing ? textarea?.value : draft"
       :disabled="!active"
-      :aria-label="props.ariaLabel || `${role} 提示词`"
+      :aria-label="props.ariaLabel || t('settingsUx.prompt.roleAria', {role})"
       :maxlength="lengthLimit"
       :placeholder="definition.placeholder"
       autocomplete="off"
@@ -48,15 +48,15 @@
     />
 
     <footer v-if="promptTokens.length" class="prompt-template-footer">
-      <span class="prompt-template-hint">{{ props.tokenHint || '快速插入变量' }}</span>
-      <div class="prompt-token-list" :aria-label="props.tokenListAriaLabel || '可插入的提示词变量'">
+      <span class="prompt-template-hint">{{ props.tokenHint || t('settingsUx.prompt.tokenHint') }}</span>
+      <div class="prompt-token-list" :aria-label="props.tokenListAriaLabel || t('settingsUx.prompt.tokenListAria')">
         <button
           v-for="token in promptTokens"
           :key="token.value"
           type="button"
           class="prompt-token"
           :data-prompt-token="token.value"
-          :aria-label="props.tokenAriaLabel?.(token) || `插入 ${token.value}（${token.label}）`"
+          :aria-label="props.tokenAriaLabel?.(token) || t('settingsUx.prompt.tokenInsertAria', {token: token.value, label: token.label})"
           @mousedown.prevent
           :disabled="!canInsertToken(token.value)"
           :onClick="actions.forToken(token.value)"
@@ -72,7 +72,10 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, shallowRef, useId, watch } from 'vue'
 import FieldHelp from '../components/FieldHelp.vue'
+import {useUiI18n} from '@/src/ui/i18n/useUiI18n'
 import {useSettingsActionContext} from '../../model/useSettingsActionContext'
+
+const {t} = useUiI18n()
 
 type PromptRole = 'system' | 'user'
 
@@ -150,21 +153,21 @@ watch(() => props.modelValue, value => {
 
 const promptTokens = computed<PromptToken[]>(() => props.tokens || (props.role === 'user'
   ? [
-      {value: '{{to}}', label: '目标语言'},
-      {value: '{{origin}}', label: '待翻译原文'},
+      {value: '{{to}}', label: t('settingsUx.prompt.tokenTarget')},
+      {value: '{{origin}}', label: t('settingsUx.prompt.tokenOrigin')},
     ]
   : []))
 
 const definition = computed(() => props.role === 'system'
   ? {
-      title: props.title || '系统提示词',
-      description: props.description || '定义翻译角色、语气与输出规则',
-      placeholder: props.placeholder || '例如：You are a professional translator.',
+      title: props.title || t('settingsUx.prompt.systemTitle'),
+      description: props.description || t('settingsUx.prompt.systemDesc'),
+      placeholder: props.placeholder || t('settingsUx.prompt.systemPlaceholder'),
     }
   : {
-      title: props.title || '用户提示词',
-      description: props.description || '描述翻译任务，可引用原文和目标语言',
-      placeholder: props.placeholder || '例如：Translate {{origin}} into {{to}}.',
+      title: props.title || t('settingsUx.prompt.userTitle'),
+      description: props.description || t('settingsUx.prompt.userDesc'),
+      placeholder: props.placeholder || t('settingsUx.prompt.userPlaceholder', {example: 'Translate {{origin}} into {{to}}.'}),
     })
 
 function captureEditing(): () => boolean {

@@ -7,10 +7,10 @@
 <template>
   <div class="saved-explanation">
     <p v-if="entry.note && !editing" class="saved-note" data-i18n-ignore>{{ entry.note }}</p>
-    <button v-if="!editing" type="button" @click="edit">{{ entry.note ? '编辑解释' : '添加简短解释' }}</button>
+    <button v-if="!editing" type="button" @click="edit">{{ entry.note ? t('learningUx.savedExplanation.edit') : t('learningUx.savedExplanation.add') }}</button>
     <form v-else @submit.prevent="save">
-      <label>简短解释<textarea v-model="draft" rows="3" maxlength="2000" aria-label="收藏的简短解释" placeholder="记下句意、一个表达的用法，或自己理解时的提示…" :disabled="busy" @keydown.stop /></label>
-      <div><button type="submit" :disabled="busy">{{ busy ? '保存中…' : '保存解释' }}</button><button type="button" :disabled="busy" @click="editing = false; emit('cancel')">取消</button></div>
+      <label>{{ t('learningUx.savedExplanation.label') }}<textarea v-model="draft" rows="3" maxlength="2000" :aria-label="t('learningUx.savedExplanation.ariaLabel')" :placeholder="t('learningUx.savedExplanation.placeholder')" :disabled="busy" @keydown.stop /></label>
+      <div><button type="submit" :disabled="busy">{{ busy ? t('learningUx.savedExplanation.saving') : t('learningUx.savedExplanation.save') }}</button><button type="button" :disabled="busy" @click="editing = false; emit('cancel')">{{ t('learningUx.savedExplanation.cancel') }}</button></div>
     </form>
     <p v-if="error" role="alert">{{ error }}</p>
   </div>
@@ -19,6 +19,8 @@
 import {onBeforeUnmount, ref, watch} from 'vue';
 import browser from 'webextension-polyfill';
 import {VOCABULARY_BOOK_MESSAGE, type VocabularyBookResponse, type VocabularyEntry} from '../learningModel';
+import {useUiI18n} from '@/src/ui/i18n/useUiI18n';
+const {t} = useUiI18n();
 const props = defineProps<{entry: VocabularyEntry; initialEditing?: boolean}>();
 const emit = defineEmits<{updated: [entry: VocabularyEntry]; cancel: []}>();
 const editing = ref(props.initialEditing === true);
@@ -43,7 +45,7 @@ async function save(): Promise<void> {
     const response = await browser.runtime.sendMessage({type:VOCABULARY_BOOK_MESSAGE, action:'updateNote', entryId:props.entry.id, note:draft.value}) as VocabularyBookResponse<VocabularyEntry>;
     if (!response.success) throw new Error(response.error.message);
     if (current()) {emit('updated', response.data); editing.value = false;}
-  } catch (cause) {if (current()) error.value = cause instanceof Error ? cause.message : '解释保存失败，请重试';}
+  } catch (cause) {if (current()) error.value = cause instanceof Error ? cause.message : t('learning.collection.explanationFailed');}
   finally {if (current()) busy.value = false;}
 }
 onBeforeUnmount(() => {active = false;});

@@ -300,7 +300,7 @@ async function mountPdfSelectionOverlay(options: OverlayMountOptions): Promise<S
     }};
     try {
         ensureAppUiPortsRegistered();
-        app.use(createUiI18nPlugin());
+        app.use(createUiI18nPlugin({langRoot: container}));
         document.body.append(host);
         app.mount(container);
         if (!options.isCurrent()) {overlay.dispose(); return null;}

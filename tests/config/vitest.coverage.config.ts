@@ -1712,6 +1712,7 @@ export default defineConfig({
                 'src/ui/components/stats/chartGeometry.ts',
                 'src/ui/components/FrMorphIcon.vue',
                 'src/features/image-translation/core/technicalTokens.ts',
+                'src/ui/i18n/elementPlusLocale.ts',
             ],
             exclude: ['**/*.d.ts'],
             thresholds: {

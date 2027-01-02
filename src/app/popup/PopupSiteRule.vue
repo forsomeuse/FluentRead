@@ -37,7 +37,7 @@
         role="switch"
         :aria-checked="props.extensionDisabled"
         :aria-label="props.extensionSwitchLabel"
-        :aria-description="`${siteScopeHint}；${translateLegacy('禁用会停止此网站的翻译，保留始终翻译偏好')}`"
+        :aria-description="t('popup.siteRule.disableAriaDesc', {scope: siteScopeHint, detail: translateLegacy('禁用会停止此网站的翻译，保留始终翻译偏好')})"
         :aria-busy="props.saving"
         :title="`${props.extensionSwitchLabel} · ${siteScopeHint} · ${translateLegacy('禁用优先于自动翻译')}`"
         :disabled="!props.supported || props.saving"

@@ -225,14 +225,14 @@
                     :data-modified-segment="seg.kind"
                   >
                     <template v-if="seg.kind === 'changed'">
-                      <span v-if="seg.label" class="modified-seg-muted">{{ seg.label }}：</span>
+                      <span v-if="seg.label" class="modified-seg-muted">{{ seg.label }}{{ t('uiCraft.colon') }}</span>
                       <span class="modified-seg-muted">{{ seg.before }}</span>
                       <UiIcon name="arrow-right" :size="11" class="modified-val-arrow" />
                       <span class="modified-seg-strong">{{ seg.after }}</span>
                     </template>
                     <template v-else-if="seg.kind === 'added'">
                       <span class="modified-seg-sign" aria-hidden="true">+</span>
-                      <span v-if="seg.label" class="modified-seg-muted">{{ seg.label }}：</span>
+                      <span v-if="seg.label" class="modified-seg-muted">{{ seg.label }}{{ t('uiCraft.colon') }}</span>
                       <span class="modified-seg-strong">{{ seg.value }}</span>
                     </template>
                     <template v-else>

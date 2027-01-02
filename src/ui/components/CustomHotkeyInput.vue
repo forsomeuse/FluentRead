@@ -26,9 +26,9 @@
       >
         <header class="dialog-header">
           <div class="dialog-heading">
-            <h2 id="custom-hotkey-title">自定义快捷键</h2>
+            <h2 id="custom-hotkey-title">{{ t('settingsUx.hotkey.title') }}</h2>
           </div>
-          <button class="dialog-close" type="button" aria-label="关闭自定义快捷键" @click="handleCancel">
+          <button class="dialog-close" type="button" :aria-label="t('settingsUx.hotkey.closeAria')" @click="handleCancel">
             <UiIcon name="close" />
           </button>
         </header>
@@ -37,10 +37,10 @@
           <section class="recording-card" :class="{ 'is-recording': isRecording }">
             <div class="section-heading">
               <div>
-                <h3>按下你想使用的快捷键</h3>
+                <h3>{{ t('settingsUx.hotkey.prompt') }}</h3>
               </div>
               <span class="state-badge" :class="{ active: isRecording, ready: !!currentHotkey && !isRecording }">
-                {{ isRecording ? '录制中' : currentHotkey ? '已设置' : '待设置' }}
+                {{ isRecording ? t('settingsUx.hotkey.stateRecording') : currentHotkey ? t('settingsUx.hotkey.stateSet') : t('settingsUx.hotkey.stateUnset') }}
               </span>
             </div>
 
@@ -54,24 +54,24 @@
                 warning: !!conflictWarning,
                 success: isValidHotkey
               }"
-              :aria-label="isRecording ? '正在录制快捷键，请按下组合键' : currentHotkey ? `当前快捷键为 ${displayHotkey}` : '点击开始录制快捷键'"
+              :aria-label="isRecording ? t('settingsUx.hotkey.ariaRecording') : currentHotkey ? t('settingsUx.hotkey.ariaCurrent', {hotkey: displayHotkey}) : t('settingsUx.hotkey.ariaStart')"
               @click="startRecording"
               @keydown="handleKeyDown"
               @keyup="handleKeyUp"
             >
               <span v-if="!isRecording && !currentHotkey" class="placeholder">
-                点击后按下快捷键组合
+                {{ t('settingsUx.hotkey.placeholder') }}
               </span>
               <span v-else-if="isRecording" class="recording-text">
                 <el-icon class="recording-icon"><Loading /></el-icon>
-                正在录制，请按下快捷键…
+                {{ t('settingsUx.hotkey.recording') }}
               </span>
               <span v-else class="hotkey-display">
                 <kbd>{{ displayHotkey }}</kbd>
               </span>
             </button>
 
-            <p id="custom-hotkey-hint" class="field-hint">支持 Ctrl、Alt、Shift 与字母或功能键组合；不支持使用 CMD/Meta 键</p>
+            <p id="custom-hotkey-hint" class="field-hint">{{ t('settingsUx.hotkey.hint') }}</p>
           </section>
 
           <div
@@ -84,13 +84,13 @@
             <el-icon v-if="errorMessage"><WarningFilled /></el-icon>
             <el-icon v-else-if="conflictWarning"><Warning /></el-icon>
             <el-icon v-else><CircleCheckFilled /></el-icon>
-            <span>{{ errorMessage || conflictWarning || '快捷键有效，可以使用' }}</span>
+            <span>{{ errorMessage || conflictWarning || t('settingsUx.hotkey.valid') }}</span>
           </div>
 
           <section class="preset-section">
             <div class="section-heading preset-heading">
               <div>
-                <h3>推荐快捷键</h3>
+                <h3>{{ t('settingsUx.hotkey.recommended') }}</h3>
               </div>
             </div>
             <div class="preset-buttons">
@@ -111,10 +111,10 @@
         </div>
 
         <footer class="dialog-footer">
-          <button v-if="currentHotkey" class="clear-button" type="button" @click="clearHotkey">清除快捷键</button>
+          <button v-if="currentHotkey" class="clear-button" type="button" @click="clearHotkey">{{ t('settingsUx.hotkey.clear') }}</button>
           <div class="dialog-actions">
-            <button class="secondary-button" type="button" @click="handleCancel">取消</button>
-            <button class="primary-button" type="button" :disabled="!canConfirm" @click="handleConfirm">确认</button>
+            <button class="secondary-button" type="button" @click="handleCancel">{{ t('settingsUx.hotkey.cancel') }}</button>
+            <button class="primary-button" type="button" :disabled="!canConfirm" @click="handleConfirm">{{ t('settingsUx.hotkey.confirm') }}</button>
           </div>
         </footer>
       </section>
@@ -125,6 +125,8 @@
 <script setup lang="ts" name="CustomHotkeyInput">
 import UiIcon from './UiIcon.vue'
 import { ref, computed, nextTick, watch, watchEffect, onBeforeUnmount } from 'vue';
+import {useUiI18n} from '@/src/ui/i18n/useUiI18n';
+const {t} = useUiI18n();
 import { ElIcon } from 'element-plus';
 import { Loading, WarningFilled, Warning, CircleCheckFilled } from '@element-plus/icons-vue';
 import {
@@ -190,7 +192,7 @@ const isValidHotkey = computed(() => Boolean(
 ));
 
 const displayHotkey = computed(() => {
-  if (currentHotkey.value === 'none') return '已禁用';
+  if (currentHotkey.value === 'none') return t('settingsUx.hotkey.disabled');
   return parsedHotkey.value?.displayName || currentHotkey.value;
 });
 
@@ -287,7 +289,7 @@ function validateCurrentHotkey(hotkeyString: string) {
   const parsed = parseHotkey(hotkeyString);
 
   if (!parsed.isValid) {
-    errorMessage.value = parsed.errorMessage || '无效的快捷键';
+    errorMessage.value = parsed.errorMessage || t('settingsUx.hotkey.invalid');
     return;
   }
 
@@ -300,7 +302,7 @@ function validateCurrentHotkey(hotkeyString: string) {
   // 检查冲突
   const conflictCheck = validateHotkeyConflicts(parsed);
   if (conflictCheck.hasConflict) {
-    conflictWarning.value = conflictCheck.conflictDescription || '可能存在冲突';
+    conflictWarning.value = conflictCheck.conflictDescription || t('settingsUx.hotkey.conflict');
   }
 }
 

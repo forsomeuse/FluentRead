@@ -198,7 +198,7 @@ describe('Vue Shadow UI 平台适配器', () => {
     const container = {nodeType: 1};
     const mounted = options.onMount(container);
     const {createUiI18nPlugin} = await import('@/src/ui/i18n');
-    expect(createUiI18nPlugin).toHaveBeenCalledWith({shared: true});
+    expect(createUiI18nPlugin).toHaveBeenCalledWith({shared: true, langRoot: container});
     expect(mocks.createApp).toHaveBeenCalledWith(component, {});
     expect(app.mount).toHaveBeenCalledWith(container);
     expect(mounted).toEqual({app, instance});

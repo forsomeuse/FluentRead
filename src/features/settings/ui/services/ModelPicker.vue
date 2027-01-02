@@ -33,18 +33,18 @@
           :aria-label="selectedModel ? t('settingsUx.modelPicker.triggerAria', {model: selectedModel}) : t('settingsUx.modelPicker.triggerAriaEmpty')"
         >
           <span>
-            <strong :title="selectedModel || '未选择模型'">{{ selectedModel || '未选择模型' }}</strong>
-            <small>{{ options.length }} 个模型</small>
+            <strong :title="selectedModel || t('settingsUx.modelPicker.notSelected')">{{ selectedModel || t('settingsUx.modelPicker.notSelected') }}</strong>
+            <small>{{ t('settingsUx.modelPicker.count', {count: options.length}) }}</small>
           </span>
           <b aria-hidden="true">⌄</b>
         </button>
       </template>
 
-      <section class="model-picker-panel" role="dialog" aria-label="选择模型" :onKeydown="withKeys(withModifiers(actions.close, ['stop']), ['esc'])">
+      <section class="model-picker-panel" role="dialog" :aria-label="t('settingsUx.modelPicker.title')" :onKeydown="withKeys(withModifiers(actions.close, ['stop']), ['esc'])">
         <header class="model-picker-heading">
           <div>
-            <strong>选择模型</strong>
-            <small>{{ options.length }} 个可用模型</small>
+            <strong>{{ t('settingsUx.modelPicker.title') }}</strong>
+            <small>{{ t('settingsUx.modelPicker.availableCount', {count: options.length}) }}</small>
           </div>
           <button
             v-if="allowCustomModels"
@@ -55,16 +55,16 @@
             :aria-describedby="addDisabled ? limitDescriptionId : undefined"
             :onClick="actions.begin"
           >
-            + 添加模型
+            {{ t('settingsUx.modelPicker.add') }}
           </button>
         </header>
 
         <p v-if="allowCustomModels && addDisabled" :id="limitDescriptionId" class="model-limit" data-testid="custom-model-limit" role="status">
-          已达到 {{ maximumModels }} 个模型上限
+          {{ t('settingsUx.modelPicker.limitReached', {count: maximumModels}) }}
         </p>
 
         <form v-if="addingModel" class="model-add-form" data-testid="custom-model-form" :onSubmit="withModifiers(actions.submit, ['prevent'])">
-          <label :for="modelInputId">模型标识</label>
+          <label :for="modelInputId">{{ t('settingsUx.modelPicker.idLabel') }}</label>
           <div>
             <input
               :id="modelInputId"
@@ -75,25 +75,25 @@
               autocomplete="off"
               spellcheck="false"
               data-testid="custom-model-input"
-              placeholder="例如：gpt-4.1-mini"
+              :placeholder="t('settingsUx.modelPicker.idPlaceholder')"
               :maxlength="maximumModelLength"
               :aria-invalid="Boolean(modelError)"
               :aria-describedby="modelError ? modelErrorId : undefined"
               :onKeydown="withKeys(withModifiers(actions.cancel, ['prevent', 'stop']), ['esc'])"
             />
-            <button type="submit" data-testid="custom-model-submit">添加</button>
-            <button type="button" class="plain-button" :onClick="actions.cancel">取消</button>
+            <button type="submit" data-testid="custom-model-submit">{{ t('settingsUx.modelPicker.submit') }}</button>
+            <button type="button" class="plain-button" :onClick="actions.cancel">{{ t('settingsUx.modelPicker.cancel') }}</button>
           </div>
           <p v-if="modelError" :id="modelErrorId" class="model-error" role="alert">{{ modelError }}</p>
         </form>
 
         <label class="model-picker-search">
-          <span class="sr-only">搜索模型</span>
+          <span class="sr-only">{{ t('settingsUx.modelPicker.search') }}</span>
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></svg>
-          <input v-model.trim="query" type="search" aria-label="搜索模型" placeholder="搜索模型" />
+          <input v-model.trim="query" type="search" :aria-label="t('settingsUx.modelPicker.search')" :placeholder="t('settingsUx.modelPicker.search')" />
         </label>
 
-        <div v-if="filteredOptions.length" class="model-picker-list" aria-label="可用模型">
+        <div v-if="filteredOptions.length" class="model-picker-list" :aria-label="t('settingsUx.modelPicker.availableAria')">
           <div
             v-for="option in filteredOptions"
             :key="option.value"
@@ -115,7 +115,7 @@
               v-if="option.removable"
               type="button"
               class="model-remove-button"
-              :aria-label="`删除模型 ${option.label || option.value}`"
+              :aria-label="t('settingsUx.modelPicker.removeAria', {model: option.label || option.value})"
               :data-testid="`remove-custom-model-${option.value}`"
               :onClick="withModifiers(actions.remove.bind(null, option.value), ['stop'])"
             >
@@ -123,7 +123,7 @@
             </button>
           </div>
         </div>
-        <p v-else class="model-picker-empty" role="status">没有匹配的模型</p>
+        <p v-else class="model-picker-empty" role="status">{{ t('settingsUx.modelPicker.empty') }}</p>
       </section>
     </ElPopover>
   </div>
@@ -132,7 +132,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, useId, watch, withKeys, withModifiers } from 'vue'
 import {ElPopover} from 'element-plus'
-import {useUiI18n} from '@/src/ui/i18n'
+import {useUiI18n} from '@/src/ui/i18n/useUiI18n'
 import {useSettingsActionContext} from '../../model/useSettingsActionContext'
 import {CUSTOM_OPENAI_RESERVED_MODEL_ID} from '@/src/core/config/customOpenAI'
 
@@ -229,19 +229,19 @@ function submitModel(): void {
   if (!active.value || !addingModel.value || addDisabled.value) return
   const model = modelDraft.value.trim()
   if (!model) {
-    modelError.value = '请输入模型标识'
+    modelError.value = t('settingsUx.modelPicker.errorRequired')
     return
   }
   if (model.length > props.maximumModelLength) {
-    modelError.value = `模型标识最多 ${props.maximumModelLength} 个字符`
+    modelError.value = t('settingsUx.modelPicker.errorMaxLength', {max: props.maximumModelLength})
     return
   }
   if (model === CUSTOM_OPENAI_RESERVED_MODEL_ID) {
-    modelError.value = `“${CUSTOM_OPENAI_RESERVED_MODEL_ID}”是界面保留名称，请换一个模型标识`
+    modelError.value = t('settingsUx.modelPicker.errorReserved', {name: CUSTOM_OPENAI_RESERVED_MODEL_ID})
     return
   }
   if (props.options.some((option) => option.value === model)) {
-    modelError.value = '该模型已经存在'
+    modelError.value = t('settingsUx.modelPicker.errorDuplicate')
     return
   }
   cancelAddModel()

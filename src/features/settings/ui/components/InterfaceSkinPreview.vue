@@ -101,6 +101,7 @@
 
 <script setup lang="ts">
 import {computed} from 'vue'
+import {hasUiLanguageBundle, type UiLanguage} from '@/src/core/i18n'
 import type {InterfaceSkinOption} from '@/src/core/config/interfaceAppearance'
 import {useUiI18n} from '@/src/ui/i18n'
 import PopupPreview from './PopupPreview.vue'
@@ -125,9 +126,16 @@ const emit = defineEmits<{
   'update:themeMode': [mode: SkinPreviewThemeMode]
 }>()
 
-const {language, t, translateLegacy} = useUiI18n()
-const widenedPopupLanguages = new Set(['en-US', 'fr-FR', 'ru-RU', 'es-ES', 'ja-JP'])
-const displayPopupWidth = computed(() => (widenedPopupLanguages.has(language?.value ?? '') ? Math.max(props.skin.popupWidth, 380) : props.skin.popupWidth))
+const {language, bundleRevision, t, translateLegacy} = useUiI18n()
+const widenedPopupLanguages = new Set(['en-US', 'fr-FR', 'ru-RU', 'es-ES', 'ja-JP', 'ko-KR'])
+const extraWidenedPopupLanguages = new Set(['fr-FR', 'ru-RU', 'es-ES'])
+const displayPopupWidth = computed(() => {
+  void bundleRevision?.value
+  const current = language?.value ?? ''
+  if (!hasUiLanguageBundle(current as UiLanguage)) return props.skin.popupWidth
+  if (extraWidenedPopupLanguages.has(current)) return Math.max(props.skin.popupWidth, 400)
+  return widenedPopupLanguages.has(current) ? Math.max(props.skin.popupWidth, 380) : props.skin.popupWidth
+})
 const isDarkOnly = computed(() => props.skin.toneMode === 'dark')
 const effectiveTheme = computed<'light' | 'dark'>(() => {
   if (isDarkOnly.value) return 'dark'
@@ -400,8 +408,145 @@ function handleThemeKeydown(event: KeyboardEvent): void {
   box-shadow: 0 0 0 var(--skin-border-width, 1px) var(--line), 0 18px 42px -14px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(255, 255, 255, 0.08);
 }
 
-:root:is(:lang(en), :lang(fr), :lang(ru), :lang(es), :lang(ja)) .interface-skin-live-preview {
+:root:is(:lang(en), :lang(fr), :lang(ru), :lang(es), :lang(ja), :lang(ko)) .interface-skin-live-preview {
   --preview-popup-width: max(var(--interface-popup-width, 320px), 380px);
+}
+
+:root:is(:lang(fr), :lang(ru), :lang(es)) .interface-skin-live-preview {
+  --preview-popup-width: max(var(--interface-popup-width, 320px), 400px);
+}
+
+:root:is(:lang(en), :lang(fr), :lang(ru), :lang(es), :lang(ja), :lang(ko)) .interface-skin-live-preview :deep(.preview-header) {
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+:root:is(:lang(en), :lang(fr), :lang(ru), :lang(es), :lang(ja), :lang(ko)) .interface-skin-live-preview :deep(.preview-brand) {
+  flex: 0 0 auto;
+  gap: 6px;
+}
+
+:root:is(:lang(en), :lang(fr), :lang(ru), :lang(es), :lang(ja), :lang(ko)) .interface-skin-live-preview :deep(.preview-brand strong) {
+  overflow: visible;
+  text-overflow: clip;
+  white-space: nowrap;
+}
+
+:root:is(:lang(en), :lang(fr), :lang(ru), :lang(es), :lang(ja), :lang(ko)) .interface-skin-live-preview :deep(.preview-header-actions) {
+  gap: 4px;
+}
+
+:root:is(:lang(en), :lang(fr), :lang(ru), :lang(es), :lang(ja), :lang(ko)) .interface-skin-live-preview :deep(.preview-header-actions > span) {
+  gap: 4px;
+  padding-inline: 6px;
+}
+
+:root:is(:lang(en), :lang(fr), :lang(ru), :lang(es), :lang(ja), :lang(ko)) .interface-skin-live-preview :deep(.preview-header-actions > .preview-header-icon) {
+  width: 28px;
+  padding-inline: 0;
+}
+
+:root:is(:lang(en), :lang(fr), :lang(ru), :lang(es), :lang(ja), :lang(ko)) .interface-skin-live-preview :deep(.preview-header-actions svg) {
+  width: 14px;
+  height: 14px;
+}
+
+:root:is(:lang(en), :lang(fr), :lang(ru), :lang(es), :lang(ja), :lang(ko)) .interface-skin-live-preview :deep(.preview-language-pair) {
+  align-items: stretch;
+}
+
+:root:is(:lang(en), :lang(fr), :lang(ru), :lang(es), :lang(ja), :lang(ko)) .interface-skin-live-preview :deep(.preview-language) {
+  grid-template-rows: auto 1fr;
+}
+
+:root:is(:lang(en), :lang(fr), :lang(ru), :lang(es), :lang(ja), :lang(ko)) .interface-skin-live-preview :deep(.preview-language-select) {
+  gap: 4px;
+  padding: 5px 7px;
+}
+
+:root:is(:lang(en), :lang(fr), :lang(ru), :lang(es), :lang(ja), :lang(ko)) .interface-skin-live-preview :deep(.preview-language-select strong) {
+  overflow: visible;
+  text-overflow: clip;
+  white-space: normal;
+  overflow-wrap: break-word;
+  line-height: 1.25;
+}
+
+:root:is(:lang(en), :lang(fr), :lang(ru), :lang(es), :lang(ja), :lang(ko)) .interface-skin-live-preview :deep(.preview-service-copy) {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+}
+
+:root:is(:lang(en), :lang(fr), :lang(ru), :lang(es), :lang(ja), :lang(ko)) .interface-skin-live-preview :deep(.preview-service-copy > *) {
+  overflow: visible;
+  text-overflow: clip;
+  white-space: normal;
+  overflow-wrap: break-word;
+  line-height: 1.3;
+}
+
+:root:is(:lang(en), :lang(fr), :lang(ru), :lang(es), :lang(ja), :lang(ko)) .interface-skin-live-preview :deep(.preview-section-action) {
+  width: auto;
+  min-width: 56px;
+  max-width: 78px;
+  padding: 4px 6px;
+  white-space: normal;
+}
+
+:root:is(:lang(en), :lang(fr), :lang(ru), :lang(es), :lang(ja), :lang(ko)) .interface-skin-live-preview :deep(.preview-section-action > span) {
+  overflow: visible;
+  text-overflow: clip;
+  white-space: normal;
+  text-align: center;
+  line-height: 1.25;
+}
+
+:root:is(:lang(en), :lang(fr), :lang(ru), :lang(es), :lang(ja), :lang(ko)) .interface-skin-live-preview :deep(.preview-site-rules) {
+  align-items: stretch;
+}
+
+:root:is(:lang(en), :lang(fr), :lang(ru), :lang(es), :lang(ja), :lang(ko)) .interface-skin-live-preview :deep(.preview-site-rule-button) {
+  height: auto;
+  min-height: 26px;
+  padding-block: 3px;
+}
+
+:root:is(:lang(en), :lang(fr), :lang(ru), :lang(es), :lang(ja), :lang(ko)) .interface-skin-live-preview :deep(.preview-site-rule-button > span),
+:root:is(:lang(en), :lang(fr), :lang(ru), :lang(es), :lang(ja), :lang(ko)) .interface-skin-live-preview :deep(.preview-feature-copy strong) {
+  overflow: visible;
+  text-overflow: clip;
+  white-space: normal;
+  overflow-wrap: break-word;
+  line-height: 1.25;
+}
+
+:root:is(:lang(en), :lang(fr), :lang(ru), :lang(es), :lang(ja), :lang(ko)) .interface-skin-live-preview :deep(.preview-footer) {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 6px;
+}
+
+:root:is(:lang(en), :lang(fr), :lang(ru), :lang(es), :lang(ja), :lang(ko)) .interface-skin-live-preview :deep(.preview-open-source) {
+  white-space: normal;
+  padding-inline: 7px;
+}
+
+:root:is(:lang(en), :lang(fr), :lang(ru), :lang(es), :lang(ja), :lang(ko)) .interface-skin-live-preview :deep(.preview-open-source > span:not(.preview-external-mark)) {
+  overflow: visible;
+  text-overflow: clip;
+  white-space: normal;
+  overflow-wrap: break-word;
+  line-height: 1.25;
+  text-align: center;
+}
+
+:root:is(:lang(en), :lang(fr), :lang(ru), :lang(es), :lang(ja), :lang(ko)) .interface-skin-live-preview :deep(.preview-footer > span:not(.preview-open-source)) {
+  white-space: nowrap;
+}
+
+:root:lang(ko) .interface-skin-live-preview :deep(.preview-popup :is(strong, span)) {
+  word-break: keep-all;
+  overflow-wrap: break-word;
 }
 
 .skin-stage-meta {

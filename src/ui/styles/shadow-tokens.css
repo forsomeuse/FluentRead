@@ -58,7 +58,7 @@
   --fr-text-lg: 15px;
   --fr-text-xl: 18px;
   --fr-text-2xl: 24px;
-  --fr-font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  --fr-font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "PingFang SC", "PingFang TC", "Hiragino Sans", "Apple SD Gothic Neo", "Microsoft YaHei", "Microsoft JhengHei", "Yu Gothic UI", "Malgun Gothic", system-ui, sans-serif;
   --fr-font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 
   /* 行高、字距与阅读行宽语义 Token（与 src/ui/styles/tokens.css 1:1 对齐） */

@@ -64,8 +64,12 @@
   padding: 20px;
 }
 
-:root:is(:lang(en), :lang(fr), :lang(ru), :lang(es)) .popup-skin-studio {
+:root:is(:lang(en), :lang(fr), :lang(ru), :lang(es), :lang(ja), :lang(ko)) .popup-skin-studio {
   --studio-stage-width: 416px;
+}
+
+:root:is(:lang(fr), :lang(ru), :lang(es)) .popup-skin-studio {
+  --studio-stage-width: 436px;
 }
 
 .skin-gallery {
@@ -962,7 +966,9 @@
 
 .skin-card-footer {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   width: 100%;
+  min-width: 0;
   box-sizing: border-box;
   gap: 4px;
   padding: 6px 8px 7px;
@@ -970,6 +976,7 @@
 
 .skin-card-title-row {
   display: flex;
+  min-width: 0;
   align-items: center;
   justify-content: space-between;
   gap: 4px;
@@ -1023,6 +1030,7 @@
 
 .skin-card-meta-row {
   display: flex;
+  min-width: 0;
   align-items: center;
   justify-content: space-between;
   gap: 4px;
@@ -1030,6 +1038,7 @@
 
 .skin-card-swatches {
   display: inline-flex;
+  flex: none;
   align-items: center;
   gap: 2.5px;
 }
@@ -1046,6 +1055,9 @@
 }
 
 .skin-card-tag {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
   padding: 1px 6px;
   border: 1px solid var(--line);
   border-radius: var(--fr-radius-full, 9999px);
@@ -1055,6 +1067,7 @@
   font-weight: 600;
   line-height: var(--fr-leading-ui, 1.45);
   font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 

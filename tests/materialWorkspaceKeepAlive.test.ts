@@ -75,7 +75,7 @@ vi.mock('@/src/ui/components/UiSelect.vue', () => ({
     ]),
   },
 }));
-vi.mock('@/src/ui/i18n', () => ({useUiI18n: () => ({language: runtime.ref('zh-CN'), t: (key: string) => key})}));
+vi.mock('@/src/ui/i18n', () => ({useUiI18n: () => ({language: runtime.ref('zh-CN'), t: (key: string, params?: Record<string, unknown>) => key === 'uiCraft.materials.showMore' ? `显示更多材料（${params?.shown} / ${params?.total}）` : key})}));
 vi.mock('@/src/features/vocabulary/ui/public', async () => {
   const component = (await import('@/src/features/vocabulary/ui/MaterialWorkspace.vue')).default;
   return {

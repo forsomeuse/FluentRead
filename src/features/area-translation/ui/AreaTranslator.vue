@@ -758,7 +758,7 @@ onBeforeUnmount(() => {
   width: 100vw;
   height: 100vh;
   pointer-events: none;
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif;
+  font-family: var(--fr-font-sans);
   color: var(--fr-area-ink);
   font-size: var(--fr-text-base);
   line-height: 1.5;

@@ -134,8 +134,6 @@
   "deleteAccount.token": "DELETE",
   "deleteAccount.placeholder": "Type \"{token}\" to confirm",
   "deleteAccount.submit": "Delete account",
-  "common.cancel": "Cancel",
-  "common.close": "Close",
   "error.INVALID_OTP": "Invalid or expired code.",
   "error.RATE_LIMITED": "Too many requests. Try again later.",
   "error.UNAUTHORIZED": "Session expired. Please sign in again.",

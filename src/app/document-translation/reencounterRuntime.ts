@@ -131,7 +131,7 @@ async function defaultMountOverlay(options: DocumentReencounterOverlayMount): Pr
     };
     try {
         ensureAppUiPortsRegistered();
-        app.use(createUiI18nPlugin());
+        app.use(createUiI18nPlugin({langRoot: container}));
         doc.body.append(host);
         app.mount(container);
         if (!options.isCurrent()) {overlay.dispose(); return null;}

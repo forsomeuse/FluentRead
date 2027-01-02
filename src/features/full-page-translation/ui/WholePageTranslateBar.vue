@@ -457,7 +457,7 @@ onBeforeUnmount(() => {
     0 12px 32px -4px rgba(15, 23, 42, 0.14),
     0 2px 6px rgba(15, 23, 42, 0.06);
   color: var(--fr-wpb-ink);
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  font-family: var(--fr-font-sans);
   font-size: 13px;
   line-height: 1.3;
   box-sizing: border-box;

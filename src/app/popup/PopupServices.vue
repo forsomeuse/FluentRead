@@ -631,3 +631,50 @@ const panelActions = computed(() => {
   .default-assignment-item { border: 1px solid ButtonText; }
 }
 </style>
+
+<style>
+/* 非中文窄抽屉采用紧凑双行排布，放在独立非 scoped <style> 中避免 Vue scoped 编译器剥离 :global(:root:lang(...)) 后的子选择器；通过 .popup-service-panel 限定作用范围，中文保持原单行排布。 */
+:root:is(:lang(en), :lang(fr), :lang(ru), :lang(es), :lang(ja), :lang(ko)) .popup-service-panel .service-assignment {
+  grid-template-columns: minmax(0, 1fr) 10px;
+  grid-template-rows: auto auto;
+  row-gap: 3px;
+  column-gap: 8px;
+}
+:root:is(:lang(en), :lang(fr), :lang(ru), :lang(es), :lang(ja), :lang(ko)) .popup-service-panel .service-assignment .assignment-heading {
+  grid-column: 1;
+  grid-row: 1;
+  white-space: normal;
+  overflow-wrap: break-word;
+}
+:root:is(:lang(en), :lang(fr), :lang(ru), :lang(es), :lang(ja), :lang(ko)) .popup-service-panel .service-assignment .assignment-details {
+  grid-column: 1;
+  grid-row: 2;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 2px 6px;
+}
+:root:is(:lang(en), :lang(fr), :lang(ru), :lang(es), :lang(ja), :lang(ko)) .popup-service-panel .service-assignment .assignment-value {
+  justify-content: flex-start;
+  flex-wrap: wrap;
+}
+:root:is(:lang(en), :lang(fr), :lang(ru), :lang(es), :lang(ja), :lang(ko)) .popup-service-panel .service-assignment .assignment-service > span:last-child {
+  overflow: visible;
+  text-overflow: clip;
+  white-space: normal;
+  overflow-wrap: break-word;
+}
+:root:is(:lang(en), :lang(fr), :lang(ru), :lang(es), :lang(ja), :lang(ko)) .popup-service-panel .service-assignment .assignment-details > small {
+  flex-basis: 100%;
+}
+:root:is(:lang(en), :lang(fr), :lang(ru), :lang(es), :lang(ja), :lang(ko)) .popup-service-panel .service-assignment .assignment-chevron {
+  grid-column: 2;
+  grid-row: 1 / -1;
+  align-self: center;
+  justify-self: end;
+}
+:root:lang(ko) .popup-service-panel .service-assignment :is(.assignment-heading, .assignment-service > span:last-child) {
+  word-break: keep-all;
+}
+</style>
