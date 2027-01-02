@@ -10,6 +10,7 @@ export interface TranslationTextSize {
     chars: number;
 }
 
+/** 按 Unicode 码点统计文本字符数，将合法 UTF-16 代理对计为单个字符。 */
 function countCodePoints(text: string): number {
     let chars = 0;
     for (let index = 0; index < text.length; index += 1) {

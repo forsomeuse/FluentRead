@@ -34,6 +34,7 @@ export interface LearningMemoryStore {
 
 export class LearningMemoryError extends Error {}
 
+/** 校验学习笔记标识是否为合法 UUID（v1–v8）并统一转为小写。 */
 export function validateLearningMemoryId(value: unknown): string {
     if (typeof value !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(value)) {
         throw new LearningMemoryError('学习笔记标识无效');
@@ -41,7 +42,9 @@ export function validateLearningMemoryId(value: unknown): string {
     return value.toLowerCase();
 }
 
+/** 校验并清洗学习笔记输入对象，检查分类枚举、非空正文、字符上限与可选 UUID。 */
 export function validateLearningMemoryInput(value: unknown): LearningMemoryInput {
+    // 步骤 1：校验对象形态、笔记分类以及正文非空与长度上限。
     if (!isRecord(value)) throw new LearningMemoryError('学习笔记内容无效');
     if (value.kind !== 'preference' && value.kind !== 'lesson' && value.kind !== 'note') {
         throw new LearningMemoryError('请选择有效的学习笔记分类');
@@ -53,6 +56,7 @@ export function validateLearningMemoryInput(value: unknown): LearningMemoryInput
     if (content.length > LEARNING_MEMORY_CONTENT_LIMIT) {
         throw new LearningMemoryError(`学习笔记不能超过 ${LEARNING_MEMORY_CONTENT_LIMIT} 个字符`);
     }
+    // 步骤 2：返回白名单字段，若携带 id 则校验 UUID 格式。
     return {
         content,
         kind: value.kind,

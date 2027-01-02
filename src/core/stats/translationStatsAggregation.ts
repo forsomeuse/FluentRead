@@ -1,7 +1,7 @@
 /**
  * @file src/core/stats/translationStatsAggregation.ts
  * 文件职责：以单次遍历把紧凑翻译统计与线路汇总元组聚合成设置页“翻译概览”可直接消费的精简快照。
- * 主要内容：提供筛选条件归一化、维度提取、元组到精简总量/服务排行/线路排行的确定性映射，以及按小时（今日）和按日（7天/30天）时间线组装。
+ * 主要内容：重新导出总量与空汇总工具；提供筛选条件归一化、维度提取、服务排行与按小时（今日）/按日（7天/30天）时间线快照组装。
  * 模块边界：本文件只执行确定性内存计算，不访问 IndexedDB、浏览器 runtime、翻译 broker 或 Vue 组件。
  */
 
@@ -16,42 +16,38 @@ import {
 } from './timeBuckets';
 import {
     cloneStatsTuple,
-    createEmptyRouteTuple,
     createEmptyStatsTuple,
-    mergeRouteTuples,
     mergeSparseErrorMaps,
     mergeTranslationTuples,
-    ROUTE_TUPLE,
     STATS_TUPLE,
-    type PackedTranslationRouteDailyRollup,
-    type PackedTranslationRouteHourlyRollup,
-    type PackedTranslationRouteTuple,
     type PackedTranslationStatsDailyRollup,
     type PackedTranslationStatsHourlyRollup,
     type PackedTranslationStatsTuple,
     type SparseErrorKindMap,
 } from './translationStatsCodec';
 import {
-    TRANSLATION_STATS_ERROR_KINDS,
-    type TranslationRequestOutcome,
-    type TranslationRequestSource,
-    type TranslationRouteItem,
-    type TranslationStatsDimension,
-    type TranslationStatsErrorKind,
-    type TranslationStatsFilter,
-    type TranslationStatsServiceItem,
-    type TranslationStatsSnapshot,
-    type TranslationStatsTimelinePoint,
-    type TranslationStatsTotals,
+    buildRouteItems,
+    emptyTranslationStatsTotals,
+    tupleToTranslationStatsTotals,
+    type AnyPackedRouteRollup,
+} from './translationStatsTotals';
+import type {
+    TranslationStatsDimension,
+    TranslationStatsFilter,
+    TranslationStatsServiceItem,
+    TranslationStatsSnapshot,
+    TranslationStatsTimelinePoint,
 } from './translationStatsTypes';
+
+export {
+    emptyTranslationStatsTotals,
+    tupleToTranslationStatsTotals,
+    type AnyPackedRouteRollup,
+} from './translationStatsTotals';
 
 export type AnyPackedTranslationRollup =
     | PackedTranslationStatsHourlyRollup
     | PackedTranslationStatsDailyRollup;
-
-export type AnyPackedRouteRollup =
-    | PackedTranslationRouteHourlyRollup
-    | PackedTranslationRouteDailyRollup;
 
 export interface TranslationStatsSnapshotInput {
     rollups: readonly AnyPackedTranslationRollup[];
@@ -79,96 +75,6 @@ export function normalizeTranslationStatsFilter(value?: Partial<TranslationStats
     };
 }
 
-function zeroErrorKinds(): Record<TranslationStatsErrorKind, number> {
-    return {
-        authentication: 0,
-        'rate-limit': 0,
-        timeout: 0,
-        network: 0,
-        'bad-request': 0,
-        provider: 0,
-        response: 0,
-        unknown: 0,
-    };
-}
-
-/** 把紧凑 15 元元组与稀疏错误表转换为对外可读的 TranslationStatsTotals。 */
-export function tupleToTranslationStatsTotals(
-    tuple: readonly number[],
-    errors?: SparseErrorKindMap,
-): TranslationStatsTotals {
-    const requestCount = tuple[STATS_TUPLE.REQ] ?? 0;
-    const completed = tuple[STATS_TUPLE.OK] ?? 0;
-    const errorCount = tuple[STATS_TUPLE.ERR] ?? 0;
-    const timeoutCount = tuple[STATS_TUPLE.TIMEOUT] ?? 0;
-    const cancelled = tuple[STATS_TUPLE.CANCEL] ?? 0;
-    const failed = errorCount + timeoutCount;
-    const settled = completed + failed;
-
-    const srcCache = tuple[STATS_TUPLE.SRC_CACHE] ?? 0;
-    const srcPartial = tuple[STATS_TUPLE.SRC_PARTIAL] ?? 0;
-    const srcShared = tuple[STATS_TUPLE.SRC_SHARED] ?? 0;
-    const srcNetwork = Math.max(0, requestCount - srcCache - srcPartial - srcShared);
-
-    const segmentCount = tuple[STATS_TUPLE.SEG] ?? 0;
-    const cachedSegments = tuple[STATS_TUPLE.CACHED_SEG] ?? 0;
-    const sharedSegments = tuple[STATS_TUPLE.SHARED_SEG] ?? 0;
-    const reuseCount = cachedSegments + sharedSegments;
-    const sourceChars = tuple[STATS_TUPLE.SRC_CHARS] ?? 0;
-
-    const latencyCount = tuple[STATS_TUPLE.LAT_COUNT] ?? 0;
-    const latencyMs = tuple[STATS_TUPLE.LAT_MS] ?? 0;
-    const maxDurationMs = latencyCount > 0 ? tuple[STATS_TUPLE.LAT_MAX_MS]! : null;
-
-    const errorKinds = zeroErrorKinds();
-    if (errors) {
-        for (const [key, count] of Object.entries(errors)) {
-            const kind = TRANSLATION_STATS_ERROR_KINDS[Number(key)];
-            if (kind && count > 0) errorKinds[kind] += count;
-        }
-    }
-
-    const outcomes: Record<TranslationRequestOutcome, number> = {
-        success: completed,
-        error: errorCount,
-        timeout: timeoutCount,
-        cancelled,
-    };
-    const sources: Record<TranslationRequestSource, number> = {
-        network: srcNetwork,
-        cache: srcCache,
-        partial: srcPartial,
-        shared: srcShared,
-    };
-
-    return {
-        requestCount,
-        completed,
-        failed,
-        cancelled,
-        successRate: settled > 0 ? completed / settled : null,
-        sourceChars,
-        averageSourceChars: requestCount > 0 ? sourceChars / requestCount : null,
-        segmentCount,
-        cacheHits: srcCache + srcPartial,
-        sharedHits: srcShared,
-        cachedSegments,
-        sharedSegments,
-        reuseCount,
-        reuseRate: segmentCount > 0 ? Math.min(1, reuseCount / segmentCount) : null,
-        latencyCount,
-        averageDurationMs: latencyCount > 0 ? latencyMs / latencyCount : null,
-        maxDurationMs,
-        outcomes,
-        sources,
-        errorKinds,
-    };
-}
-
-export function emptyTranslationStatsTotals(): TranslationStatsTotals {
-    return tupleToTranslationStatsTotals(createEmptyStatsTuple());
-}
-
 /** 从服务-模型键列表提取稳定排序后的筛选维度。 */
 export function collectTranslationStatsDimensions(
     pairs: readonly {serviceId: string; model: string}[],
@@ -189,66 +95,15 @@ function rollupBucketKey(rollup: AnyPackedTranslationRollup): number {
     return 'h' in rollup ? rollup.h : rollup.d;
 }
 
+/** 判断汇总记录是否命中当前服务与模型筛选条件。 */
 function matchesDimension(rollup: AnyPackedTranslationRollup, filter: TranslationStatsFilter): boolean {
     if (filter.serviceId && rollup.s !== filter.serviceId) return false;
     return filter.model === undefined || rollup.m === filter.model;
 }
 
-function buildRouteItems(
-    routeRollups: readonly AnyPackedRouteRollup[],
-    validBucketKeys: ReadonlySet<number>,
-    serviceId?: string,
-): TranslationRouteItem[] {
-    const groups = new Map<string, {serviceId: string; route: string; tuple: PackedTranslationRouteTuple}>();
-    let totalAttempts = 0;
-    for (let i = 0; i < routeRollups.length; i += 1) {
-        const rollup = routeRollups[i]!;
-        if (serviceId && rollup.s !== serviceId) continue;
-        const bucketKey = 'h' in rollup ? rollup.h : rollup.d;
-        if (!validBucketKeys.has(bucketKey)) continue;
-        const key = `${rollup.s}\u0000${rollup.r}`;
-        let group = groups.get(key);
-        if (!group) {
-            group = {serviceId: rollup.s, route: rollup.r, tuple: createEmptyRouteTuple()};
-            groups.set(key, group);
-        }
-        mergeRouteTuples(group.tuple, rollup.v);
-        totalAttempts += rollup.v[ROUTE_TUPLE.ATTEMPTS];
-    }
-
-    const items: TranslationRouteItem[] = [];
-    for (const {serviceId: sid, route, tuple} of groups.values()) {
-        const attemptCount = tuple[ROUTE_TUPLE.ATTEMPTS];
-        const completed = tuple[ROUTE_TUPLE.OK];
-        const failed = tuple[ROUTE_TUPLE.ERR] + tuple[ROUTE_TUPLE.TIMEOUT];
-        const cancelled = tuple[ROUTE_TUPLE.CANCEL];
-        const settled = completed + failed;
-        const latencyCount = tuple[ROUTE_TUPLE.LAT_COUNT];
-        items.push({
-            serviceId: sid,
-            route,
-            attemptCount,
-            completed,
-            failed,
-            cancelled,
-            successRate: settled > 0 ? completed / settled : null,
-            chars: tuple[ROUTE_TUPLE.CHARS],
-            averageChars: attemptCount > 0 ? tuple[ROUTE_TUPLE.CHARS] / attemptCount : null,
-            averageDurationMs: latencyCount > 0 ? tuple[ROUTE_TUPLE.LAT_MS] / latencyCount : null,
-            maxDurationMs: latencyCount > 0 ? tuple[ROUTE_TUPLE.LAT_MAX_MS] : null,
-            share: totalAttempts > 0 ? attemptCount / totalAttempts : 0,
-        });
-    }
-    items.sort((left, right) => (
-        right.attemptCount - left.attemptCount
-        || STATS_LOCALE_COLLATOR.compare(left.serviceId, right.serviceId)
-        || STATS_LOCALE_COLLATOR.compare(left.route, right.route)
-    ));
-    return items;
-}
-
 /** 单次扫描紧凑汇总生成完整的翻译概览快照（零中间数组拷贝）。 */
 export function buildTranslationStatsSnapshot(input: TranslationStatsSnapshotInput): TranslationStatsSnapshot {
+    // 步骤 1：归一化筛选条件并生成对应时间范围的时间轴与合法桶键集合。
     const updatedAt = input.now ?? Date.now();
     const filter = normalizeTranslationStatsFilter(input.filter);
     const axis = filter.range === 'today'
@@ -257,6 +112,7 @@ export function buildTranslationStatsSnapshot(input: TranslationStatsSnapshotInp
     const validBucketKeys = new Set<number>();
     for (let i = 0; i < axis.length; i += 1) validBucketKeys.add(axis[i]!.bucketKey);
 
+    // 步骤 2：单遍扫描全部汇总元组，同步累计总计、时间线分桶、服务分组与筛选维度。
     const overallTuple = createEmptyStatsTuple();
     const overallErrors: SparseErrorKindMap = {};
     const timelineBuckets = new Map<number, {tuple: PackedTranslationStatsTuple; errors: SparseErrorKindMap}>();
@@ -300,6 +156,7 @@ export function buildTranslationStatsSnapshot(input: TranslationStatsSnapshotInp
         }
     }
 
+    // 步骤 3：组装总计、时间线序列与按请求数降序排序的服务排行。
     const totals = tupleToTranslationStatsTotals(overallTuple, overallErrors);
     const timeline: TranslationStatsTimelinePoint[] = axis.map((slot) => {
         const bucket = timelineBuckets.get(slot.bucketKey);
@@ -343,6 +200,7 @@ export function buildTranslationStatsSnapshot(input: TranslationStatsSnapshotInp
         || STATS_LOCALE_COLLATOR.compare(left.model, right.model)
     ));
 
+    // 步骤 4：整理可用服务/模型筛选维度并附加免费线路排行返回快照。
     const dimensions = modelsByService
         ? finalizeServiceModelDimensions(modelsByService)
         : input.dimensions!.map((dimension) => ({serviceId: dimension.serviceId, models: [...dimension.models]}));

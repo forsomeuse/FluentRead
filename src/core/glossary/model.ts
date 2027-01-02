@@ -39,6 +39,7 @@ export const GLOSSARY_LIMITS = {
 const INVALID_DOMAIN = '!invalid-domain';
 const ID_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}$/u;
 
+/** 将未知值收窄为非空非数组的普通记录对象，否则返回 null。 */
 export function glossaryRecord(value: unknown): Record<string, unknown> | null {
     return value !== null && typeof value === 'object' && !Array.isArray(value)
         ? value as Record<string, unknown> : null;
@@ -53,6 +54,7 @@ export function cleanGlossaryText(value: unknown): string {
         : '';
 }
 
+/** 先执行 NFC 归一化再按完整码点计数截断到最大长度，防止拆断组合字符或代理对。 */
 function boundedText(value: unknown, length: number): string {
     // 必须先做 NFC：一个显示字符可由四个分解码点组成，提前按原始长度截断会悄悄丢掉有效术语。
     const cleaned = cleanGlossaryText(value);
@@ -68,6 +70,7 @@ function boundedText(value: unknown, length: number): string {
     return cleaned.slice(0, end);
 }
 
+/** 归一化术语库语言标签并统一中文简繁脚本标识；非法值或 auto 返回空串。 */
 export function normalizeGlossaryLanguage(value: unknown): string {
     const language = cleanGlossaryText(value).toLowerCase().replaceAll('_', '-');
     if (language.length > 40 || language === 'auto' || !/^[a-z]{2,3}(?:-[a-z0-9]{2,8})*$/u.test(language)) return '';
@@ -77,11 +80,13 @@ export function normalizeGlossaryLanguage(value: unknown): string {
 
 /** 裸域名包含本域与子域；以 *. 开头时仅包含子域。URL、路径、端口和任意通配符不是规则。 */
 export function normalizeGlossaryDomain(value: unknown): string | null {
+    // 步骤 1：清洗空白、尾点并识别 `*.` 子域通配前缀，拒绝 URL/端口等非法字符。
     if (typeof value !== 'string') return null;
     const candidate = value.trim().toLowerCase().replace(/\.$/u, '');
     const wildcard = candidate.startsWith('*.');
     const host = wildcard ? candidate.slice(2) : candidate;
     if (!host || host.length > 253 || /[\s/:@?#*\\]/u.test(host)) return null;
+    // 步骤 2：借 URL 解析完成 Punycode 归一化并逐标签校验 DNS 规则。
     try {
         const ascii = new URL(`https://${host}`).hostname;
         if (ascii.length > 253) return null;
@@ -92,11 +97,14 @@ export function normalizeGlossaryDomain(value: unknown): string | null {
     }
 }
 
+/** 校验候选 ID 或按前缀递增生成不与已用/预留集合冲突的唯一 ID。 */
 function uniqueId(candidate: unknown, used: Set<string>, prefix: string, reserved?: ReadonlySet<string>): string {
+    // 步骤 1：候选 ID 格式合法且尚未被占用时直接采纳。
     if (typeof candidate === 'string' && ID_PATTERN.test(candidate) && !used.has(candidate)) {
         used.add(candidate);
         return candidate;
     }
+    // 步骤 2：顺序递增查找首个未冲突的 `<prefix>-<n>` 标识。
     let index = 1;
     while (used.has(`${prefix}-${index}`) || reserved?.has(`${prefix}-${index}`)) index += 1;
     const id = `${prefix}-${index}`;
@@ -110,10 +118,12 @@ function reservedIds(values: unknown[]): ReadonlySet<string> {
         .filter((id): id is string => typeof id === 'string' && ID_PATTERN.test(id)));
 }
 
+/** 创建带唯一 ID 的空白术语条目。 */
 export function createGlossaryEntry(entries: readonly Pick<GlossaryEntry, 'id'>[]): GlossaryEntry {
     return {id: uniqueId(null, new Set(entries.map((entry) => entry.id)), 'term'), source: '', target: '', caseSensitive: false};
 }
 
+/** 创建带唯一 ID 的默认空术语库。 */
 export function createGlossaryLibrary(libraries: readonly Pick<GlossaryLibrary, 'id'>[]): GlossaryLibrary {
     return {
         id: uniqueId(null, new Set(libraries.map((library) => library.id)), 'glossary'),
@@ -121,12 +131,15 @@ export function createGlossaryLibrary(libraries: readonly Pick<GlossaryLibrary, 
     };
 }
 
+/** 按容量上限与域/语言/Unicode 规则归一化整组术语库配置。 */
 export function normalizeGlossaryLibraries(value: unknown): GlossaryLibrary[] {
+    // 步骤 1：校验数组并预留已有库 ID，初始化总词条剩余配额。
     if (!Array.isArray(value)) return [];
     const candidates = value.slice(0, GLOSSARY_LIMITS.libraries);
     const reservedLibraryIds = reservedIds(candidates);
     const libraryIds = new Set<string>();
     let remaining = GLOSSARY_LIMITS.totalEntries as number;
+    // 步骤 2：逐库校验 preset 来源、词条集合与站点规则，保留非法域名占位以免扩大为全局范围。
     return candidates.flatMap((raw) => {
         const library = glossaryRecord(raw);
         if (!library) return [];
@@ -173,6 +186,7 @@ export function normalizeGlossaryIds(
         && ID_PATTERN.test(id) && (!known || known.has(id))))].slice(0, GLOSSARY_LIMITS.libraries);
 }
 
+/** 判断术语库数组及其所有库对象、域名列表与词条是否均已冻结。 */
 export function isDeeplyFrozenGlossaryLibraries(libraries: readonly GlossaryLibrary[]): boolean {
     return Object.isFrozen(libraries) && libraries.every(library =>
         Object.isFrozen(library)
@@ -189,12 +203,14 @@ export function buildGlossaryRevision(
     libraries: readonly GlossaryLibrary[] | undefined,
     enabled: boolean | undefined,
 ): string {
+    // 步骤 1：关闭总开关时返回固定禁用版本；深度冻结快照优先命中 WeakMap 缓存。
     if (!enabled) return 'glossary-v1:disabled';
     const canCache = Array.isArray(libraries) && isDeeplyFrozenGlossaryLibraries(libraries);
     if (canCache) {
         const cached = frozenRevisionCache.get(libraries);
         if (cached !== undefined) return cached;
     }
+    // 步骤 2：归一化并仅序列化影响匹配的语义字段后计算 SHA-256 摘要。
     const normalized = normalizeGlossaryLibraries(libraries);
     const parts: string[] = ['['];
     for (let i = 0; i < normalized.length; i += 1) {

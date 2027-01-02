@@ -24,6 +24,7 @@ export function isSelectorPatchEntry(entry: string): boolean {
     return first === '+' || first === '-';
 }
 
+/** 判断选择器列表是否包含至少一条 `+`/`-` 差分补丁前缀条目。 */
 export function hasSelectorPatch(entries: readonly string[] | undefined): boolean {
     return entries?.some(isSelectorPatchEntry) ?? false;
 }
@@ -36,6 +37,7 @@ export function stripSelectorPatchPrefix(entry: string): string {
 
 /** 单遍扫描括号、引号与转义，同时记录顶层逗号，供结构校验和浏览器逐项校验共用。 */
 function splitSelectorParts(selector: string): string[] | null {
+    // 步骤 1：维护括弧栈与引号状态，逐字符切分顶层逗号分隔的选择器段。
     const parts: string[] = [];
     const closers: string[] = [];
     let quote = '';
@@ -58,6 +60,7 @@ function splitSelectorParts(selector: string): string[] | null {
             start = index + 1;
         }
     }
+    // 步骤 2：校验引号与括弧全部闭合后返回末尾片段。
     if (quote || closers.length > 0) return null;
     parts.push(selector.slice(start).trim());
     return parts;
@@ -108,8 +111,10 @@ export function mergeSelectorList(
     override: readonly string[] | undefined,
     validate: SelectorValidator = isValidSelectorSyntax,
 ): string[] {
+    // 步骤 1：未覆盖则继承去重，无补丁前缀则直接整体替换。
     if (override === undefined) return [...new Set(base ?? [])];
     if (!hasSelectorPatch(override)) return [...new Set(override)];
+    // 步骤 2：按顺序在继承集合上执行追加或精确剔除。
     const selectors = new Set(base ?? []);
     for (const {action, selector} of parseSelectorPatch(override, validate)) {
         if (action === 'add') selectors.add(selector);
@@ -130,10 +135,12 @@ export function composeSelectorPatches(...lists: readonly (readonly string[])[])
     return [...finalActions].map(([selector, action]) => `${action === 'add' ? '+' : '-'} ${selector}`);
 }
 
+/** 深拷贝内容目标列表及其 `css` 数组，避免合并时污染基线规则。 */
 function cloneContent(items: readonly SiteContentRule[] | undefined): SiteContentRule[] {
     return (items ?? []).map((item) => ({...item, css: [...item.css]}));
 }
 
+/** 收集内容目标列表中已存在的全部 CSS 选择器集合。 */
 function contentCssKeys(items: readonly SiteContentRule[]): Set<string> {
     const keys = new Set<string>();
     for (const item of items) {
@@ -142,7 +149,8 @@ function contentCssKeys(items: readonly SiteContentRule[]): Set<string> {
     return keys;
 }
 
-function removeContentSelector(items: SiteContentRule[], selector: string): SiteContentRule[] {
+/** 从全部内容目标中精确移除指定选择器，并过滤被清空的目标项。 */
+function removeContentSelector(items: readonly SiteContentRule[], selector: string): SiteContentRule[] {
     return items
         .map((item) => ({...item, css: item.css.filter((css) => css !== selector)}))
         .filter((item) => item.css.length > 0);
@@ -157,8 +165,10 @@ export function mergeContentRules(
     override: readonly SiteContentRule[] | undefined,
     validate: SelectorValidator = isValidSelectorSyntax,
 ): SiteContentRule[] {
+    // 步骤 1：未声明覆盖直接克隆继承；不含任何补丁前缀时按整体替换处理。
     if (override === undefined) return cloneContent(base);
     if (!override.some((item) => hasSelectorPatch(item.css))) return cloneContent(override);
+    // 步骤 2：逐条执行选择器增删，为净新增的选择器保留当前目标项的附加选项。
     let items = cloneContent(base);
     const known = contentCssKeys(items);
     for (const item of override) {

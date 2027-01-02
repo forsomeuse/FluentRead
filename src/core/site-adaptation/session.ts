@@ -16,9 +16,12 @@ export interface SiteAdaptationSession {
     matchAdapters(url: URL): readonly TranslationSiteAdapter[];
 }
 
+/** 递归比较两个 JSON 值是否结构与内容完全相等，用于过滤配置存储回声。 */
 function sameJsonValue(left: unknown, right: unknown): boolean {
+    // 步骤 1：处理引用相等与基础类型/空值快速分支。
     if (left === right) return true;
     if (typeof left !== 'object' || left === null || typeof right !== 'object' || right === null) return false;
+    // 步骤 2：数组逐项递归比对，普通对象校验键数量一致及自有属性逐键相等。
     if (Array.isArray(left) || Array.isArray(right)) {
         if (!Array.isArray(left) || !Array.isArray(right) || left.length !== right.length) return false;
         for (let i = 0; i < left.length; i += 1) {
@@ -39,6 +42,7 @@ function sameJsonValue(left: unknown, right: unknown): boolean {
     return true;
 }
 
+/** 将匹配条目列表的规则 ID 拼接为以空字符分隔的轻量变更指纹键。 */
 function idsKey(entries: readonly {readonly rule: {readonly id: string}}[]): string {
     if (entries.length === 0) return '';
     let key = entries[0]!.rule.id;
@@ -46,7 +50,9 @@ function idsKey(entries: readonly {readonly rule: {readonly id: string}}[]): str
     return key;
 }
 
+/** 为未知当前 URL 的会话生成按需惰性编译的代理适配器列表。 */
 function createDeferredAdapters(index: HostnameSuffixIndex): TranslationSiteAdapter[] {
+    // 步骤 1：缓存最近一次 URL 匹配序号集，避免多条规则重复查询倒排树。
     let lastHref = '';
     let lastMatchedOrders: Set<number> | null = null;
     const matchesOrder = (url: URL, order: number): boolean => {
@@ -56,6 +62,7 @@ function createDeferredAdapters(index: HostnameSuffixIndex): TranslationSiteAdap
         }
         return lastMatchedOrders.has(order);
     };
+    // 步骤 2：将全部索引条目包装为仅在首次调用决策/属性时触发编译的轻量代理。
     return index.getEntries().map((entry: IndexedSiteRuleEntry): TranslationSiteAdapter => ({
         id: entry.rule.id,
         priority: entry.rule.priority,
@@ -76,12 +83,14 @@ export function createSiteAdaptationSession(pack: SiteRulePack, ports: {
     invalidate(): void;
     apply(adapters: readonly TranslationSiteAdapter[]): void;
 }): SiteAdaptationSession {
+    // 步骤 1：初始化会话状态快照槽位（上次配置、索引、URL 限定标志与命中规则指纹）。
     let hasPrevious = false;
     let previousSettings: SiteAdaptationSettings | null = null;
     let ruleIndex: HostnameSuffixIndex | null = null;
     let urlScoped = false;
     let routeHref: string | null = null;
     let matchedRules: string | null = null;
+    // 步骤 2：暴露 update / routeChanged / matchAdapters 接口并在端口抛错时原子回滚内部状态。
     return {
         update(value, url) {
             const settings = normalizeSiteAdaptationSettings(value);

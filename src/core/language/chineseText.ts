@@ -88,11 +88,15 @@ for (let i = 0; i < BASE64_ALPHABET.length; i += 1) {
     BASE64_DECODE_TABLE[BASE64_ALPHABET.charCodeAt(i)] = i;
 }
 
+/** 将无填充 Base64 字符串解码为字节数组，用于还原压缩后的 Unihan 变体区间表。 */
 function decodeBase64Bytes(input: string): Uint8Array {
+    // 步骤 1：按 4:3 比例预分配目标字节缓冲区。
     const out = new Uint8Array((input.length * 3) >> 2);
     let bits = 0;
     let bitCount = 0;
     let outPos = 0;
+
+    // 步骤 2：逐字符查表拼接 6 位码流并按字节写入输出数组。
     for (let i = 0; i < input.length; i += 1) {
         bits = (bits << 6) | BASE64_DECODE_TABLE[input.charCodeAt(i)]!;
         bitCount += 6;
@@ -105,13 +109,16 @@ function decodeBase64Bytes(input: string): Uint8Array {
     return out;
 }
 
+/** 在 BMP 位标表或补充平面 Map 中按位或写入单个汉字码点属性。 */
 function markCodePoint(tables: HanTables, cp: number, bit: number): void {
     if (cp <= BMP_HAN_END) tables.bmp[cp - BMP_HAN_START]! |= bit;
     // 未命中时 get 返回 undefined，按位或自动按 0 合并，不丢弃既有补充平面标志。
     else tables.astral.set(cp, tables.astral.get(cp)! | bit);
 }
 
+/** 解码差值压缩区间列表并在码点位表中写入指定标志与可选的中国简体证据位。 */
 function markEncodedRanges(tables: HanTables, encoded: string, bit: number, evidenceBitset?: Uint8Array): void {
+    // 步骤 1：Base64 解码区间字节流并定义无符号 varint 读取器。
     const bytes = decodeBase64Bytes(encoded);
     let pos = 0;
     let prev = 0;
@@ -126,6 +133,8 @@ function markEncodedRanges(tables: HanTables, encoded: string, bit: number, evid
             shift += 7;
         }
     };
+
+    // 步骤 2：逐区间还原起止码点并写入对应标志位。
     while (pos < bytes.length) {
         const header = readVarint();
         const start = prev + (header >>> 1);
@@ -141,18 +150,23 @@ function markEncodedRanges(tables: HanTables, encoded: string, bit: number, evid
     }
 }
 
+/** 将 BMP 字符串中的所有汉字码点批量置入指定位标志。 */
 function markBmpCharacters(tables: HanTables, characters: string, bit: number): void {
     for (let i = 0; i < characters.length; i += 1) {
         tables.bmp[characters.charCodeAt(i) - BMP_HAN_START]! |= bit;
     }
 }
 
+/** 惰性构建并缓存 BMP 与补充平面汉字位标表。 */
 function getHanTables(): HanTables {
+    // 步骤 1：若缓存已就绪则直接返回。
     if (cachedHanTables) return cachedHanTables;
     const tables: HanTables = {
         bmp: new Uint8Array(BMP_HAN_END - BMP_HAN_START + 1),
         astral: new Map(),
     };
+
+    // 步骤 2：填充人工审核的常见简繁对照表与 Unicode 17.0.0 变体区间。
     for (const pair of scriptPairsSource.trim().split(/\s+/u)) {
         tables.bmp[pair.charCodeAt(0) - BMP_HAN_START]! |= BIT_HANS;
         tables.bmp[pair.charCodeAt(1) - BMP_HAN_START]! |= BIT_HANT;
@@ -160,6 +174,8 @@ function getHanTables(): HanTables {
     const evidenceBitset = decodeBase64Bytes(simplifiedChineseEvidenceBitsetEncoded);
     markEncodedRanges(tables, simplifiedOnlyCharactersEncoded, BIT_HANS | BIT_VARIANT, evidenceBitset);
     markEncodedRanges(tables, traditionalOnlyCharactersEncoded, BIT_HANT | BIT_VARIANT);
+
+    // 步骤 3：叠加中简专属、纯繁证据、日文反证与粤语口语字标志并缓存结果。
     markBmpCharacters(tables, traditionalAlternativeCharacters, BIT_HANT);
     markBmpCharacters(tables, simplifiedChineseOnlyCharacters, BIT_HANS_CN);
     markBmpCharacters(tables, traditionalPureEvidenceCharacters, BIT_HANT_PURE);
@@ -169,12 +185,14 @@ function getHanTables(): HanTables {
     return tables;
 }
 
+/** 快速判断 BMP 外区段或兼容性区间码点是否可能属于汉字。 */
 function canBeExtraHanCodePoint(cp: number): boolean {
     if (cp > 0xFFFF) return cp >= 0x20000 && cp <= 0x3FFFF;
     if (cp >= 0xF900) return cp <= 0xFAFF;
     return cp <= 0x2FDF || (cp >= 0x3005 && cp <= 0x303B);
 }
 
+/** 单遍按 Unicode 码点汇总文本中所有汉字的简繁、专属证据与粤语/未知字位标。 */
 function scanHanBits(value: string): number {
     const {bmp, astral} = getHanTables();
     let bits = 0;
@@ -233,6 +251,7 @@ function hasChineseGrammarEvidence(value: string): boolean {
     return CHINESE_GRAMMAR_PATTERNS.some((pattern) => pattern.test(value));
 }
 
+/** 判断文本是否包含可靠的简体中文专属字形或简体界面词证据。 */
 export function hasSimplifiedChineseEvidence(value: string): boolean {
     const bits = scanHanBits(value);
     return Boolean(bits & BIT_HANS_CN)
@@ -250,6 +269,7 @@ export function hasOppositeChineseScriptForms(value: string, script: ChineseScri
     return Boolean(bits & (script === 'Hans' ? BIT_HANT : BIT_HANS));
 }
 
+/** 判断文本是否包含可靠的繁体中文反证字形或繁体界面词证据。 */
 export function hasTraditionalChineseEvidence(value: string): boolean {
     const bits = scanHanBits(value);
     return Boolean(bits & BIT_HANT_VETO)
@@ -261,14 +281,19 @@ export function hasTraditionalChineseEvidence(value: string): boolean {
  * 假名、谚文及其他文字；这里不会把「日本国立大学」这类只含共享汉字的文本当成中文。
  */
 export function classifyChineseHan(value: string): ChineseScript | 'shared' | undefined {
+    // 步骤 1：扫描位标并拒绝粤语口语标记、未知扩展汉字或简繁混写文本。
     const bits = scanHanBits(value);
     if ((bits & (BIT_CANTONESE | BIT_UNKNOWN_HAN)) || cantonesePhrasePattern.test(value)) return undefined;
     const hasHans = Boolean(bits & BIT_HANS);
     const hasHant = Boolean(bits & BIT_HANT);
     if (hasHans && hasHant) return undefined;
+
+    // 步骤 2：高置信专属字形直接判定简繁，免除后续正则扫描。
     if (hasHans && (bits & BIT_HANS_CN)) return 'Hans';
     if (hasHant && (bits & BIT_HANT_PURE)) return 'Hant';
     if (hasHans && simplifiedDirectionalPattern.test(value)) return 'Hans';
+
+    // 步骤 3：回退到共享中文词、界面操作词与普通话句法证据判定。
     const hasEvidence = sharedChineseEvidencePattern.test(value)
         || chineseInterfaceEvidencePattern.test(value)
         || hasChineseGrammarEvidence(value);

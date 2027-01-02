@@ -85,8 +85,10 @@ export function buildTtsAudioCacheKey(input: TtsAudioCacheKeyInput): string {
     return `${input.mode}|${input.sourceScope}|${normalizedLang}|${input.voiceKey}|r${rateBucket}|${normalizedText}`;
 }
 
+/** 包装底层 Promise 使其支持提前响应 AbortSignal 并统一触发取消释放回调。 */
 function awaitWithSignal<T>(promise: Promise<T>, signal: AbortSignal | undefined, onCancel: () => void): Promise<T> {
     if (!signal) return promise;
+    // 步骤 1：绑定一次性 abort 监听与单次结算守卫。
     return new Promise<T>((resolve, reject) => {
         let settled = false;
         const finish = (action: () => void) => {
@@ -100,6 +102,7 @@ function awaitWithSignal<T>(promise: Promise<T>, signal: AbortSignal | undefined
             reject(createAbortError());
         });
         signal.addEventListener('abort', handleAbort, {once: true});
+        // 步骤 2：透传原 Promise 的成功或失败并确保移除 abort 监听。
         void promise.then(
             (value) => finish(() => resolve(value)),
             (error) => finish(() => reject(error)),
@@ -127,6 +130,7 @@ export class TtsAudioCache {
     private misses = 0;
     private coalesced = 0;
 
+    /** 初始化有界音频缓存容量上限、TTL、时钟及可选持久化存储。 */
     constructor(options: TtsAudioCacheOptions = {}) {
         this.maxEntries = Math.max(1, options.maxEntries ?? DEFAULT_TTS_AUDIO_CACHE_LIMITS.maxEntries);
         this.maxBytes = Math.max(1, options.maxBytes ?? DEFAULT_TTS_AUDIO_CACHE_LIMITS.maxBytes);
@@ -136,6 +140,7 @@ export class TtsAudioCache {
         this.persistentStore = options.persistentStore;
     }
 
+    /** 删除指定缓存键并同步扣减累计字节占用。 */
     private deleteEntry(key: string): void {
         const existing = this.entries.get(key);
         if (!existing) return;
@@ -143,40 +148,47 @@ export class TtsAudioCache {
         this.totalBytes = Math.max(0, this.totalBytes - existing.bytes);
     }
 
+    /** 清理当前时刻已超过 TTL 的全部内存缓存条目。 */
     private pruneExpired(current: number): void {
         for (const [key, entry] of this.entries) {
             if (current >= entry.expiresAt) this.deleteEntry(key);
         }
     }
 
+    /** 读取未过期的缓存音频并在命中时刷新 LRU 顺序。 */
     get(key: string): TtsCachedAudioPayload | undefined {
+        // 步骤 1：查表并在未命中时累加 misses。
         const entry = this.entries.get(key);
         if (!entry) {
             this.misses += 1;
             return undefined;
         }
+        // 步骤 2：校验 TTL，过期则移除；否则移至 Map 尾部续期 LRU。
         const current = this.now();
         if (current >= entry.expiresAt) {
             this.deleteEntry(key);
             this.misses += 1;
             return undefined;
         }
-        // 刷新 LRU 顺序（Map 尾部为最近使用）。
         this.entries.delete(key);
         this.entries.set(key, entry);
         this.hits += 1;
         return entry.payload;
     }
 
+    /** 写入音频载荷到内存 LRU 缓存，超上限时先清过期再按最久未用淘汰。 */
     set(key: string, payload: TtsCachedAudioPayload): boolean {
+        // 步骤 1：拦截空载荷或超出单条上限的音频。
         const bytes = payload.audio.byteLength;
         if (bytes <= 0 || bytes > this.maxEntryBytes) return false;
+        // 步骤 2：移除旧键与过期项后按条数和总字节预算淘汰 LRU 头部。
         const current = this.now();
         this.deleteEntry(key);
         this.pruneExpired(current);
         while (this.entries.size > 0 && (this.entries.size >= this.maxEntries || this.totalBytes + bytes > this.maxBytes)) {
             this.deleteEntry(this.entries.keys().next().value!);
         }
+        // 步骤 3：插入新条目并更新总字节计数。
         this.entries.set(key, {
             payload,
             bytes,
@@ -192,10 +204,12 @@ export class TtsAudioCache {
         producer: (signal: AbortSignal) => Promise<TtsCachedAudioPayload>,
         signal?: AbortSignal,
     ): Promise<{payload: TtsCachedAudioPayload; cached: boolean}> {
+        // 步骤 1：先检查调用方取消信号与内存缓存。
         if (signal?.aborted) throw createAbortError();
         const cached = this.get(key);
         if (cached) return {payload: cached, cached: true};
 
+        // 步骤 2：复用相同键的在途任务，否则创建带独立 AbortController 的合成任务。
         let task = this.inFlight.get(key);
         if (task) {
             this.coalesced += 1;
@@ -247,6 +261,7 @@ export class TtsAudioCache {
             task = created;
         }
 
+        // 步骤 3：登记等待者并在取消归零时立即摘除在途索引并中止底层合成，防止新请求误合并到已中止任务。
         const currentTask = task;
         currentTask.waiters += 1;
         let released = false;
@@ -255,6 +270,7 @@ export class TtsAudioCache {
             released = true;
             currentTask.waiters = Math.max(0, currentTask.waiters - 1);
             if (cancelled && currentTask.waiters === 0) {
+                if (this.inFlight.get(key) === currentTask) this.inFlight.delete(key);
                 currentTask.controller.abort();
             }
         };
@@ -269,6 +285,7 @@ export class TtsAudioCache {
         }
     }
 
+    /** 清空内存缓存、中止全部在途任务并异步清理持久化音频仓。 */
     clear(): void {
         this.entries.clear();
         this.totalBytes = 0;
@@ -279,6 +296,7 @@ export class TtsAudioCache {
         }
     }
 
+    /** 清理过期项后返回当前缓存条目数、字节占用与命中统计快照。 */
     stats(): TtsAudioCacheStats {
         this.pruneExpired(this.now());
         return {

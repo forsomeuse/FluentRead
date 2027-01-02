@@ -16,8 +16,12 @@ import type {
     ResolvedPaperDefinition,
 } from './types';
 
+/** 使用二分查找定位排序数组中最后一个不晚于指定 orderKey 的定义下标。 */
 function findLastIndexAtOrBefore(sorted: readonly PaperDefinitionCandidate[], orderKey: number): number {
+    // 步骤 1：空列表或首个定义仍晚于目标位置时返回 -1。
     if (!sorted.length || sorted[0].orderKey > orderKey) return -1;
+
+    // 步骤 2：上界二分查找最大满足条件的索引。
     let low = 0;
     let high = sorted.length - 1;
     while (low < high) {
@@ -37,6 +41,7 @@ export function resolveNearestDefinition(
     definitions: readonly PaperDefinitionCandidate[],
     currentOrderKey: number,
 ): ResolvedPaperDefinition | undefined {
+    // 步骤 1：按阅读顺序排序全部候选并筛选显式定义子集。
     if (!definitions.length) return undefined;
     const sorted = [...definitions].sort((a, b) => a.orderKey - b.orderKey);
     const explicit = sorted.filter(item => item.confidence === 'explicit');
@@ -44,6 +49,7 @@ export function resolveNearestDefinition(
     let primary: PaperDefinitionCandidate;
     let definedLater = false;
 
+    // 步骤 2：依次按“此前显式 → 此前任意 → 全文首个（标记 definedLater）”选择主定义。
     if (explicitIndex >= 0) {
         primary = explicit[explicitIndex]!;
     } else {
@@ -56,6 +62,7 @@ export function resolveNearestDefinition(
         }
     }
 
+    // 步骤 3：组装除主定义外的其余定义候选并返回。
     const otherDefinitions = sorted.filter(item => item !== primary);
     return {primary, definedLater, otherDefinitions};
 }
@@ -105,9 +112,11 @@ export function formatEntityCopyText(entry: PaperEntityEntry, definition?: Paper
 
 /** 创建有界深度的阅读位置返回栈，用于点击「定位到出处」后支持 `Alt+←` 一键回到原阅读行。 */
 export function createReadingPositionStack(maxDepth = 20): PaperReadingPositionStack {
+    // 步骤 1：钳制最大深度并初始化内部栈数组。
     const cap = Math.max(1, Math.floor(maxDepth));
     const stack: PaperReadingPosition[] = [];
 
+    // 步骤 2：返回带邻近去重与有界淘汰语义的栈操作对象。
     return {
         push(position) {
             const top = stack.at(-1);

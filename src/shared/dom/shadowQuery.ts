@@ -11,12 +11,15 @@ const FILTER_ACCEPT = 1;
 const FILTER_REJECT = 2;
 const FILTER_SKIP = 3;
 
+/** 判断节点是否位于 FluentRead 自有 UI 子树内。 */
 function isOwnedElement(node: unknown): boolean {
     const element = node as Partial<Element> | null;
     return typeof element?.closest === 'function' && Boolean(element.closest(OWNED_NODE_SELECTOR));
 }
 
+/** 遍历节点子树内的开放 ShadowRoot（优先使用 TreeWalker 剪枝自有分支，缺失时退回 querySelectorAll）。 */
 function forEachShadowRoot(node: ParentNode, visitShadow: (shadowRoot: ShadowRoot) => boolean): boolean {
+    // 步骤 1：解析所属文档并在支持 createTreeWalker 时按分支级剪枝遍历。
     const doc = (typeof (node as Partial<Document>).createTreeWalker === 'function'
         ? node
         : (node as Partial<Node>).ownerDocument) as Partial<Document> | null | undefined;
@@ -38,6 +41,7 @@ function forEachShadowRoot(node: ParentNode, visitShadow: (shadowRoot: ShadowRoo
         }
         return false;
     }
+    // 步骤 2：无 TreeWalker 的轻量宿主环境回退为全元素扫描。
     for (const element of Array.from(node.querySelectorAll('*'))) {
         if (element.shadowRoot && !isOwnedElement(element) && visitShadow(element.shadowRoot)) {
             return true;
@@ -71,8 +75,10 @@ export function hasSelectorDeep(
 
 /** 跨开放 Shadow DOM 边界判定 ancestor 是否包含 descendant（含自身相等）。 */
 export function containsDeep(ancestor: Node, descendant: Node | null): boolean {
+    // 步骤 1：处理空节点、自身相等与常规轻 DOM contains 快速路径。
     if (!descendant) return false;
     if (ancestor === descendant || ancestor.contains(descendant)) return true;
+    // 步骤 2：沿 parentNode 与 ShadowRoot.host 逐层向上穿透比对。
     let current: Node | null = descendant;
     while (current) {
         if (current === ancestor) return true;
@@ -87,10 +93,12 @@ export function querySelectorAllDeep<T extends Element = Element>(
     selector: string,
     maxDepth = 4,
 ): T[] {
+    // 步骤 1：跳过 FluentRead 自有子树并初始化结果集与去重集合。
     if (isOwnedElement(root)) return [];
     const results: T[] = [];
     const seen = new Set<T>();
 
+    // 步骤 2：递归收集当前节点及有界深度内开放 ShadowRoot 中的非自有匹配元素。
     const visit = (node: ParentNode, depth: number): void => {
         for (const match of Array.from(node.querySelectorAll<T>(selector))) {
             if (seen.has(match) || isOwnedElement(match)) continue;

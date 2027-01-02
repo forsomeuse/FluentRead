@@ -23,13 +23,16 @@ const observedAttributes = ['id', 'dir', 'role', 'aria-modal', 'aria-labelledby'
 const contextReadCache = new WeakMap<SynchronousDomReadCache, WeakMap<Element, FacebookPublicPostContext | null>>();
 const dialogLabelReadCache = new WeakMap<SynchronousDomReadCache, WeakMap<Element, boolean>>();
 
+/** 在当前同步 DOM 读取缓存周期内按元素缓存判定结果，无缓存时直接执行。 */
 function readSyncCache<T>(
     store: WeakMap<SynchronousDomReadCache, WeakMap<Element, T>>,
     element: Element,
     compute: () => T,
 ): T {
+    // 步骤 1：未启用同步读取缓存时直接计算并返回。
     const active = getActiveDomReadCache();
     if (!active) return compute();
+    // 步骤 2：在二级 WeakMap 中命中缓存或回填新值。
     let entries = store.get(active);
     if (!entries) {
         entries = new WeakMap();
@@ -50,9 +53,12 @@ function nativeElements(root: Element, selector: string): Element[] {
     return [...root.querySelectorAll(selector)].filter(element => !isOwned(element));
 }
 
+/** 递归提取剔除自有译文子树后的原生文本内容。 */
 function nativeText(node: Node, checkAncestors = true): string {
+    // 步骤 1：文本节点直接返回原文，非元素节点返回空串。
     if (node.nodeType === 3) return node.textContent!;
     if (node.nodeType !== 1) return '';
+    // 步骤 2：跳过自有译文节点并递归拼接原生子节点文本。
     const element = node as Element;
     if (checkAncestors ? isOwned(element) : element.getAttribute('data-fr-translation-owned') === 'true') return '';
     let result = '';
@@ -66,6 +72,7 @@ function isOwnedSelf(element: Element): boolean {
     return element.getAttribute('data-fr-translation-owned') === 'true';
 }
 
+/** 深度遍历时跳过当前子树后寻找根节点范围内的下一个兄弟或祖先后续元素。 */
 function nextElementAfter(node: Element, root: Element): Element | null {
     let current: Element | null = node;
     while (current && current !== root && !current.nextElementSibling) current = current.parentElement;
@@ -79,7 +86,9 @@ export function facebookEveryNativeElement(
     includeRoot = true,
     maxNodes = 256,
 ): boolean {
+    // 步骤 1：按需先验证根节点本身是否满足谓词。
     if (includeRoot && !predicate(root)) return false;
+    // 步骤 2：在节点预算内迭代先序遍历，遇到自有译文标记直接整棵剪枝跳过。
     let node: Element | null = root.firstElementChild;
     let visited = 0;
     while (node) {
@@ -94,10 +103,13 @@ export function facebookEveryNativeElement(
     return true;
 }
 
+/** 按 ID 检索全页原生匹配元素，快速排除 dialog 外同 ID 冲突以防伪造引用。 */
 function findNativeElementsById(doc: Document, dialog: Element, token: string): Element[] {
+    // 步骤 1：优先通过 getElementById 做快路径判定。
     const direct = doc.getElementById(token);
     if (!direct) return [];
     if (!isOwned(direct) && direct.closest(dialogSelector) !== dialog) return [direct];
+    // 步骤 2：扫描整份文档收集所有同名原生 ID 元素用于唯一性校验。
     const selector = typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
         ? `#${CSS.escape(token)}`
         : `[id="${token.replace(/\\/gu, '\\\\').replace(/"/gu, '\\"')}"]`;
@@ -117,6 +129,7 @@ export function facebookNativeTextValue(element: Element): string {
     return nativeText(element).replace(/\s+/gu, ' ').trim();
 }
 
+/** 仅当元素具有唯一匹配指定标签名的原生子元素时返回该子节点。 */
 export function facebookOnlyNativeChild(element: Element, tag: string): Element | null {
     const nodes = facebookNativeChildren(element);
     return nodes.length === 1 && nodes[0]!.localName === tag ? nodes[0]! : null;
@@ -140,7 +153,9 @@ export interface FacebookPublicPostContext {
     heading: Element;
 }
 
+/** 严格校验并提取当前 Facebook 公开帖 modal dialog 的原生上下文四元组。 */
 function computeFacebookPublicPostContext(heading: Element): FacebookPublicPostContext | null {
+    // 步骤 1：定位唯一原生 modal dialog，以及其下唯一主帖 article、message 与 article 外 heading。
     if (!heading.matches(headingSelector) || isOwned(heading) || heading.closest(articleSelector)) return null;
     const dialog = heading.closest(dialogSelector);
     if (!dialog) return null;
@@ -154,6 +169,7 @@ function computeFacebookPublicPostContext(heading: Element): FacebookPublicPostC
     const headings = nativeElements(dialog, headingSelector).filter(candidate =>
         belongsToDialog(candidate) && !candidate.closest(articleSelector));
     if (headings.length !== 1 || headings[0] !== heading) return null;
+    // 步骤 2：逐项核验 aria-labelledby IDREF 在全页原生 DOM 中的唯一性及纯文本标签结构。
     const tokens = (dialog.getAttribute('aria-labelledby') || '').trim().split(/\s+/u).filter(Boolean);
     if (tokens.length === 0 || new Set(tokens).size !== tokens.length) return null;
     const targets: Element[] = [];
@@ -173,6 +189,7 @@ export function getFacebookPublicPostContext(heading: Element): FacebookPublicPo
     return readSyncCache(contextReadCache, heading, () => computeFacebookPublicPostContext(heading));
 }
 
+/** 判断元素是否位于经核实的 Facebook 公开帖 modal dialog 原生标题标签内。 */
 export function isFacebookPublicPostDialogLabel(element: Element): boolean {
     return readSyncCache(dialogLabelReadCache, element, () => {
         const heading = element.closest(headingSelector);
@@ -187,6 +204,7 @@ export function withFacebookPublicPostProtection(
     reason: string,
     extraAttributes: readonly string[] = [],
 ): TranslationSiteAdapter {
+    // 步骤 1：绑定 URL 范围与同步缓存谓词，克隆原适配器并合并观察属性集合。
     const predicateCache = new WeakMap<SynchronousDomReadCache, WeakMap<Element, boolean>>();
     const matches = (element: Element, context: AdapterContext) => adapter.matches(context.url)
         && context.url.hostname === 'www.facebook.com' && /^\/[^/]+\/posts\/[^/]+(?:\/[^/]+)*\/?$/u.test(context.url.pathname)
@@ -197,6 +215,7 @@ export function withFacebookPublicPostProtection(
         return attributes === null ? null : [...new Set([...(attributes ?? []), ...observedAttributes,
             ...facebookControlSemanticAttributes, ...extraAttributes])];
     }});
+    // 步骤 2：包装四个站点适配器边界回调并返回装饰后的新实例。
     wrapped.decide = (element, context) => matches(element, context)
         ? {kind: 'prune-subtree', reason} : adapter.decide(element, context);
     wrapped.shouldStayOriginal = (element, context) => matches(element, context)

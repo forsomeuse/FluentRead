@@ -31,6 +31,7 @@ export function readConfiguredSecondTargetLanguage(source: object): string {
     return typeof value === 'string' && normalizeLanguageCode(value) ? value.trim() : '';
 }
 
+/** 校验候选目标语言字符串是否合法且不同于当前规范目标语言代码。 */
 function usableCandidate(candidate: unknown, currentCode: string): string | undefined {
     if (typeof candidate !== 'string') return undefined;
     const code = normalizeLanguageCode(candidate);

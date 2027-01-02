@@ -29,6 +29,7 @@ const emptyPack = (): SiteRulePack => ({version: 1, rules: []});
 
 /** 一次解析只返回新建的已知字段对象，未知字段不进入运行时或导出。 */
 export function parseSiteRulePack(value: unknown): SiteRulePackParseResult {
+    // 步骤 1：构造局部问题收集器与白名单对象、文本、标识及配方校验辅助函数。
     const issues: SiteRuleIssue[] = [];
     const issue = (path: string, message: string): void => { issues.push({path, message}); };
     const record = (input: unknown, path: string, allowed: readonly string[]): Record<string, unknown> => {
@@ -105,6 +106,7 @@ export function parseSiteRulePack(value: unknown): SiteRulePackParseResult {
         for (const key of additional) if (source[key] !== undefined) result[key] = source[key];
         return result;
     };
+    // 步骤 2：校验顶层版本与 profiles 共享模板表。
     const source = record(value, '$', ['version', 'profiles', 'rules']);
     if (source.version !== 1) issue('$.version', '仅支持版本 1');
     const pack: SiteRulePack = emptyPack();
@@ -120,6 +122,7 @@ export function parseSiteRulePack(value: unknown): SiteRulePackParseResult {
             }
         }
     }
+    // 步骤 3：逐条解析并校验规则唯一性、匹配主机/路径、模板引用及总体积上限。
     if (!Array.isArray(source.rules) || source.rules.length > SITE_RULE_LIMITS.rules) {
         issue('$.rules', `应为不超过 ${SITE_RULE_LIMITS.rules} 项的数组`);
     } else {
@@ -174,6 +177,7 @@ export function parseSiteRulePack(value: unknown): SiteRulePackParseResult {
     return {ok: true, pack};
 }
 
+/** 归一化持久化的站点适配设置，过滤非法禁用 ID 并校验自定义规则包。 */
 export function normalizeSiteAdaptationSettings(value: unknown): SiteAdaptationSettings {
     const source = isRecord(value) ? value : {};
     const parsed = parseSiteRulePack(source.custom);

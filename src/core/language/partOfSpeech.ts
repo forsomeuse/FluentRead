@@ -26,6 +26,7 @@ const PARTS = [
     ['phrase', '短语', '', '多个词构成的表达，具体作用由语境决定', ['phrase', '短语', '短語']],
 ] as const;
 
+/** 将供应方给出的词性缩写或中英文标签归一化为统一类别、名称、缩写与说明。 */
 export function describePartOfSpeech(value: unknown): {id: string; label: string; abbreviation: string; description: string} {
     const label = typeof value === 'string' ? value.trim().slice(0, 80) : '';
     const key = label.toLowerCase().replace(/\.$/u, '');

@@ -199,4 +199,29 @@ describe('Harness browser core', () => {
         expect(ledger.messagesSnapshot()).toEqual([{role: 'user', content: 'original'}]);
     });
 
+    it('absorbs late rejection from an aborted generator without unhandledRejection', async () => {
+        const controller = new AbortController();
+        let rejectLate!: (reason?: unknown) => void;
+        const unhandled: unknown[] = [];
+        const onUnhandled = (reason: unknown) => unhandled.push(reason);
+        process.on('unhandledRejection', onUnhandled);
+        try {
+            const pending = runHarnessLoop({
+                generate: () => new Promise<HarnessGenerateResult>((_resolve, reject) => { rejectLate = reject; }),
+                executeTool: vi.fn(),
+                system: '',
+                user: 'x',
+                tools,
+                signal: controller.signal,
+            });
+            controller.abort();
+            await expect(pending).rejects.toThrow('取消');
+            rejectLate(new Error('late failure after abort'));
+            await new Promise(resolve => setTimeout(resolve, 10));
+            expect(unhandled).toEqual([]);
+        } finally {
+            process.off('unhandledRejection', onUnhandled);
+        }
+    });
+
 });

@@ -52,6 +52,7 @@ describe('模型用量紧凑元组编解码与备份解析', () => {
         const unpacked = unpackModelUsageEvent(packed);
         expect(unpacked).toEqual(stored);
         expect(isSameStoredModelUsageEvent(stored, unpacked)).toBe(true);
+        expect(isSameStoredModelUsageEvent(stored, {...unpacked, serviceId: 'other'})).toBe(false);
         expect(isSameStoredModelUsageEvent(stored, {...unpacked, outputTokens: 501})).toBe(false);
 
         const minimal = normalizeStoredModelUsageEvent({

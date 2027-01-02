@@ -24,6 +24,7 @@ export interface GlossaryProtectedMatch {
 export class GlossaryPlaceholderError extends Error {
     readonly code = 'GLOSSARY_PLACEHOLDER_INVALID';
     readonly retryable = false;
+    /** 构造携带稳定错误码且标记不可重试的术语占位符错误。 */
     constructor() {
         super('翻译服务未完整保留术语、表情符号等受保护内容，请重试或切换翻译服务');
         this.name = 'GlossaryPlaceholderError';
@@ -36,6 +37,7 @@ const FRTERM_TEST_RE = /__FRTERM_/iu;
 const FRTERM_LOOSE_RE = /__FRTERM_[a-z0-9_]+/giu;
 const FRTERM_KNOWN_RE = /__FRTERM_[a-z0-9_]+?__/giu;
 
+/** 统计子串在目标文本中互不重叠的出现次数。 */
 function countSubstringOccurrences(haystack: string, needle: string): number {
     let count = 0;
     let index = haystack.indexOf(needle);
@@ -48,11 +50,12 @@ function countSubstringOccurrences(haystack: string, needle: string): number {
 
 /** 免费池在每条候选线路获胜前验证完整标记；丢失、重复或串入别段标记的结果应换线。 */
 export function validateGlossaryProtectedTokens(origin: string, result: unknown, tokens?: readonly string[]): void {
+    // 步骤 1：核验返回类型为字符串且每个受保护标记出现次数与原文一致。
     if (!tokens?.length) return;
     if (typeof result !== 'string' || tokens.some(token => countSubstringOccurrences(origin, token) !== countSubstringOccurrences(result, token))) {
         throw new GlossaryPlaceholderError();
     }
-    // 已知完整标记后的英文属于正文；先按精确身份移除，再检查剩余的未知或损坏标记。
+    // 步骤 2：移除已知完整标记后检查是否残留未知或损坏的 __FRTERM_ 片段。
     let remainder = result;
     for (const token of tokens) remainder = remainder.replaceAll(token, '');
     if (FRTERM_TEST_RE.test(remainder) && [...remainder.matchAll(FRTERM_LOOSE_RE)].some(([token]) => !origin.includes(token))) {
@@ -72,9 +75,11 @@ function composesHangul(cluster: string, character: string): boolean {
 
 /** 只为非 NFC 原文建立边界；不可拆开的组合内部没有映射，不能截断并改写半个原字符。 */
 function normalizeMatchText(original: string): {text: string; offsets?: (number | undefined)[]} {
+    // 步骤 1：纯 ASCII 或已处于 NFC 形式的文本直接零分配返回。
     if (isAsciiText(original)) return {text: original};
     const text = original.normalize('NFC');
     if (text === original) return {text};
+    // 步骤 2：按组合附加符与 Hangul 音节边界分段建立归一化偏移回映射表。
     const offsets: (number | undefined)[] = [];
     let cluster = '';
     let start = 0;
@@ -100,6 +105,7 @@ function normalizeMatchText(original: string): {text: string; offsets?: (number 
     return {text, offsets};
 }
 
+/** 将命中的术语与字面范围替换为唯一占位符，并返回严格校验的 restore 恢复函数。 */
 export function protectGlossaryText(
     original: string,
     entries: readonly {source: string; target: string; caseSensitive: boolean}[],
@@ -108,6 +114,7 @@ export function protectGlossaryText(
     onMatch?: (match: GlossaryProtectedMatch) => void,
     literalRanges: readonly {start: number; end: number}[] = [],
 ) {
+    // 步骤 1：无术语与字面范围时返回零开销透传恢复器。
     if (!entries.length && !literalRanges.length) {
         return {
             text: original,
@@ -118,8 +125,8 @@ export function protectGlossaryText(
             },
         };
     }
+    // 步骤 2：惰性准备哈希前缀、emoji 禁止截断掩码与有序排除区间查询器。
     const text = original;
-    // 延迟计算 SHA-256 前缀：无术语与字面命中时完全跳过哈希，避免为 0 命中段落付出散列开销。
     let prefix = '';
     const ensurePrefix = (): string => {
         if (!prefix) {
@@ -130,7 +137,6 @@ export function protectGlossaryText(
     };
     const values = new Map<string, string>();
     const tokenPieces = new Map<string, number>();
-    // 延迟扫描 emoji 字素：只有当用户词条实际命中时才计算字素内部禁止截断位。
     let emojiInteriors: Uint8Array | null | undefined;
     const getEmojiInteriors = (): Uint8Array | null => {
         if (emojiInteriors !== undefined) return emojiInteriors;
@@ -154,7 +160,7 @@ export function protectGlossaryText(
         }
         return excludedCursor < sortedExcluded.length && sortedExcluded[excludedCursor]!.start < absEnd;
     };
-    // 槽标记两侧的下划线不属于正文；拆开后短语仍可命中槽的首尾。无槽标记时直接单段扫描，省去正则切分。
+    // 步骤 3：按槽标记切分正文，逐段匹配术语与字面范围并替换为独立占位符。
     const pieces = SLOT_MARKER_TEST_RE.test(text) ? text.split(SLOT_MARKER_SPLIT_RE) : [text];
     let offset = 0;
     let protectedOffset = 0;
@@ -208,6 +214,7 @@ export function protectGlossaryText(
         protectedOffset += result.length;
         return result;
     }).join('');
+    // 步骤 4：返回保护结果与严格核验数量、槽归属及未知残余标记的恢复函数。
     return {
         text: values.size ? protectedText : original,
         tokens: [...values.keys()],

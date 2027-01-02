@@ -37,10 +37,13 @@ export function areaRectToImageCrop(
     imageWidth: number,
     imageHeight: number,
 ): ImageCropRect {
+    // 步骤 1：规范化源图像与视口尺寸，保证分母与像素边界至少为 1。
     const sourceWidth = Math.max(1, Math.floor(imageWidth));
     const sourceHeight = Math.max(1, Math.floor(imageHeight));
     const viewportWidth = Math.max(1, finiteOrZero(selection.viewportWidth));
     const viewportHeight = Math.max(1, finiteOrZero(selection.viewportHeight));
+
+    // 步骤 2：按宽高缩放比将视口坐标映射到像素坐标并安全钳制在图像范围内。
     const scaleX = sourceWidth / viewportWidth;
     const scaleY = sourceHeight / viewportHeight;
     const left = clamp(Math.floor(selection.left * scaleX), 0, sourceWidth - 1);

@@ -27,6 +27,7 @@ interface HostLabelTrieNode {
     wildcard: CompiledIndexedSiteRuleEntry[];
 }
 
+/** 创建空的域名标签前缀树节点。 */
 function createTrieNode(): HostLabelTrieNode {
     return {
         children: new Map(),
@@ -40,9 +41,12 @@ export function normalizeRuleHost(hostname: string): string {
     return hostname.trim().toLowerCase().replace(/\.+$/u, '');
 }
 
+/** 使用预拆分静态片段匹配路径通配模式，保证中间与尾部片段不重叠越界。 */
 function matchesCompiledPathParts(pathname: string, parts: readonly string[]): boolean {
+    // 步骤 1：校验前缀并在无通配符时直接精确相等判定。
     if (!pathname.startsWith(parts[0]!)) return false;
     if (parts.length === 1) return pathname === parts[0]!;
+    // 步骤 2：依次向前查找中间静态片段并核验末尾后缀位置合法。
     let offset = parts[0]!.length;
     for (let index = 1; index < parts.length - 1; index += 1) {
         const position = pathname.indexOf(parts[index]!, offset);
@@ -58,6 +62,7 @@ export function matchesRulePath(pathname: string, pattern: string): boolean {
     return matchesCompiledPathParts(pathname, pattern.split('*'));
 }
 
+/** 判断路径是否满足包含白名单且未命中排除黑名单。 */
 function matchesCompiledRulePaths(pathname: string, compiled: CompiledIndexedSiteRuleEntry): boolean {
     if (compiled.includePaths.length > 0
         && !compiled.includePaths.some((parts) => matchesCompiledPathParts(pathname, parts))) {
@@ -75,7 +80,9 @@ export interface PrebuiltHostnameSuffixTrie {
     readonly bucketCount: number;
 }
 
+/** 预编译单条规则的路径模式并按逆序域名标签插入前缀树，返回新增桶数。 */
 function insertTrieEntry(root: HostLabelTrieNode, entry: IndexedSiteRuleEntry): number {
+    // 步骤 1：预拆分规则的包含与排除路径通配片段。
     let addedBuckets = 0;
     const compiled: CompiledIndexedSiteRuleEntry = {
         entry,
@@ -86,6 +93,7 @@ function insertTrieEntry(root: HostLabelTrieNode, entry: IndexedSiteRuleEntry): 
             ? entry.rule.match.excludePaths.map((pattern) => pattern.split('*'))
             : [],
     };
+    // 步骤 2：逐条解析主机名模式并按逆序标签挂载到 exact 或 wildcard 桶。
     for (const rawHost of entry.rule.match.hosts) {
         const trimmed = rawHost.trim().toLowerCase();
         const isWildcard = trimmed.startsWith('*.');
@@ -131,6 +139,7 @@ export class HostnameSuffixIndex {
     private readonly compiledCache = new Map<string, TranslationSiteAdapter>();
     private readonly bucketCount: number;
 
+    /** 接受规则列表或预构建前缀树，并绑定惰性单条规则编译器。 */
     constructor(
         entriesOrTrie: readonly IndexedSiteRuleEntry[] | PrebuiltHostnameSuffixTrie,
         compileEntry: (entry: IndexedSiteRuleEntry) => TranslationSiteAdapter,
@@ -171,6 +180,7 @@ export class HostnameSuffixIndex {
 
     /** 查询与指定 URL 匹配的全部规则条目（按声明顺序返回，不触发适配器编译）。 */
     matchEntries(url: URL): IndexedSiteRuleEntry[] {
+        // 步骤 1：校验 http/https 协议并按标签拆分归一化后的主机名。
         if (url.protocol !== 'https:' && url.protocol !== 'http:') return [];
         const hostname = normalizeRuleHost(url.hostname);
         if (!hostname) return [];
@@ -178,6 +188,7 @@ export class HostnameSuffixIndex {
         let node: HostLabelTrieNode | undefined = this.root;
         const matchedByOrder = new Map<number, IndexedSiteRuleEntry>();
 
+        // 步骤 2：沿逆序域名标签逐级下降，收集通配后缀与末级精确匹配条目。
         for (let index = labels.length - 1; index >= 0; index -= 1) {
             const label = labels[index]!;
             node = node.children.get(label);
@@ -196,6 +207,7 @@ export class HostnameSuffixIndex {
             }
         }
 
+        // 步骤 3：按原始声明顺序排序返回去重命中集合。
         return [...matchedByOrder.values()].sort((left, right) => left.order - right.order);
     }
 

@@ -21,10 +21,13 @@ export function isSurfaceEvent(event: HarnessEvent): boolean {
     return SURFACE_EVENT_TYPES.has(event.type) && event.surfaceOp !== undefined;
 }
 
+/** 从单条表层事件中投影模型消息，跳过空的助手消息内容。 */
 export function deriveEventMessage(event: HarnessEvent): HarnessMessage | null {
+    // 步骤 1：用户消息直接透传事件载荷。
     if (event.type === 'user/message') {
         return event.data as HarnessMessage;
     }
+    // 步骤 2：助手消息过滤空内容数组，工具结果提取内嵌消息对象。
     if (event.type === 'assistant/message') {
         const message = (event.data as {message?: HarnessMessage}).message;
         return !message || !Array.isArray(message.content) || message.content.length === 0 ? null : message;
@@ -35,6 +38,7 @@ export function deriveEventMessage(event: HarnessEvent): HarnessMessage | null {
     return null;
 }
 
+/** 校验事件序列号连续性与 surfaceOp 标记合法性，折叠筛选出可投影到模型上下文的事件。 */
 export function foldSurface(events: readonly HarnessEvent[]): HarnessEvent[] {
     const surface: HarnessEvent[] = [];
     events.forEach((event, index) => {
@@ -50,6 +54,7 @@ export function foldSurface(events: readonly HarnessEvent[]): HarnessEvent[] {
     return surface;
 }
 
+/** 将事件账本折叠并投影为按序排列的模型消息列表。 */
 export function deriveMessages(events: readonly HarnessEvent[]): HarnessMessage[] {
     return foldSurface(events).flatMap(event => {
         const message = deriveEventMessage(event);
@@ -60,6 +65,7 @@ export function deriveMessages(events: readonly HarnessEvent[]): HarnessMessage[
 export class HarnessLedger {
     private readonly events: HarnessEvent[] = [];
 
+    /** 追加单条不可变克隆事件并返回快照副本，防止外部修改账本内部状态。 */
     append(type: HarnessEvent['type'], data: unknown, surfaceOp?: 'append'): HarnessEvent {
         const event: HarnessEvent = Object.freeze({
             seq: this.events.length,

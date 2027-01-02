@@ -176,4 +176,18 @@ describe('large glossary performance', () => {
         expect(compileAndScanMs).toBeLessThan(3000);
         expect(warmMs).toBeLessThan(150);
     });
+
+    it('reuses frozen entry matchers and invalidates mutable entry matchers on mutation or resize', () => {
+        const frozenTerms = Object.freeze(Array.from({length: 8}, (_, index) =>
+            Object.freeze(term(`frozen${index}`, false))));
+        expect(findGlossaryMatches('hit frozen0', frozenTerms)).toHaveLength(1);
+        expect(findGlossaryMatches('hit frozen7', frozenTerms)).toHaveLength(1);
+
+        const mutableTerms = Array.from({length: 8}, (_, index) => term(`alpha${index}`, false));
+        expect(findGlossaryMatches('alpha0', mutableTerms)).toHaveLength(1);
+        mutableTerms[0]!.source = 'beta0';
+        expect(findGlossaryMatches('beta0 alpha0', mutableTerms).map(m => m.entry.source)).toEqual(['beta0']);
+        mutableTerms.push(term('gamma0', false));
+        expect(findGlossaryMatches('gamma0', mutableTerms).map(m => m.entry.source)).toEqual(['gamma0']);
+    });
 });

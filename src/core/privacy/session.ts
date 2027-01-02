@@ -21,7 +21,9 @@ export interface PrivacyPacket {
     readonly expected: ReadonlyMap<string, number>;
 }
 
+/** 创建绑定策略与自定义词的单次翻译隐私脱敏会话，提供 mask、restore 与销毁接口。 */
 export function createPrivacySession(policy: PrivacyProtectionPolicy, terms: readonly string[] = []) {
+    // 步骤 1：初始化检测器、双向映射表及本次会话统计与随机命名空间状态。
     const detect = createPrivacyDetector(policy, terms);
     const values = new Map<string, string>();
     const originals = new Map<string, string>();
@@ -32,6 +34,8 @@ export function createPrivacySession(policy: PrivacyProtectionPolicy, terms: rea
     let prefix = '';
     let processed = 0;
     let disposed = false;
+
+    // 步骤 2：封装存活断言、脱敏样本记录与加密随机占位符生成逻辑。
     function assertLive() {
         if (disposed) throw new PrivacyProtectionError('PRIVACY_SESSION_UNAVAILABLE');
     }
@@ -65,6 +69,8 @@ export function createPrivacySession(policy: PrivacyProtectionPolicy, terms: rea
         values.set(token, value);
         return token;
     }
+
+    // 步骤 3：暴露文本脱敏、占位符校验恢复、统计摘要与内存映射清理方法。
     return {
         mask(text: string, explicitCategory?: PrivacySpan['category']): PrivacyPacket {
             assertLive();

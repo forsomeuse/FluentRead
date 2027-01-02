@@ -11,6 +11,7 @@ export type InferenceSuccess<T extends object = object> = {success: true} & T;
 export type InferenceResponse<T extends object = object> = InferenceSuccess<T> | InferenceFailure;
 
 const failure = shape<InferenceFailure>({success: oneOf(false), error: isString, errorCode: optional(isString), requestId: optional(isString)});
+/** 组合通用失败响应形状与调用方提供的成功载荷守卫。 */
 export function inferenceResponse<T extends object>(validator: Validator<T>): Validator<InferenceResponse<T>> {
     const success = shape<{success: true}>({success: oneOf(true)});
     return (value): value is InferenceResponse<T> => failure(value) || (success(value) && validator(value));

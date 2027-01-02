@@ -10,6 +10,7 @@ import type {SiteContentRule, SiteRecipe, SiteRule, SiteRulePack} from './types'
 
 const RECIPE_FIELDS = ['content', ...SITE_RECIPE_LIST_KEYS] as const;
 
+/** 将展开配方中的非空列表写入目标规则，空列表从对象中移除以符合 JSON 契约。 */
 function applyRecipeLists(target: SiteRule, recipe: SiteRecipe): void {
     // JSON 的可选列表应省略空值，展开后的规则也能通过相同解析边界。
     for (const key of RECIPE_FIELDS) {
@@ -18,6 +19,7 @@ function applyRecipeLists(target: SiteRule, recipe: SiteRecipe): void {
     }
 }
 
+/** 按给定身份键函数对数组保序去重。 */
 function unique<T>(items: readonly T[], key: (item: T) => string): T[] {
     const seen = new Set<string>();
     return items.filter((item) => {
@@ -28,6 +30,7 @@ function unique<T>(items: readonly T[], key: (item: T) => string): T[] {
     });
 }
 
+/** 合并单层模板与规则自身选择器，确保专站 content 规则优先于宽泛 profile。 */
 export function resolveRecipe(pack: SiteRulePack, rule: SiteRule): SiteRecipe {
     const profile = rule.profile ? pack.profiles?.[rule.profile] : undefined;
     // 专站选择器必须先于宽泛的 profile 规则。两者都匹配同一正文节点时，
@@ -75,8 +78,10 @@ export function resolveSiteRuleOverride(
     rule: SiteRule,
     findBase: (id: string) => SiteRuleOverrideBase | undefined,
 ): SiteRule {
+    // 步骤 1：若规则及其模板均不含 `+`/`-` 补丁前缀，按整条替换语义原样返回。
     const profile = rule.profile ? pack.profiles?.[rule.profile] : undefined;
     if (!recipeHasSelectorPatch(rule) && !recipeHasSelectorPatch(profile)) return rule;
+    // 步骤 2：定位继承基线并应用逐字段差分补丁，清空 focus 目标时退回 augment 模式。
     const base = findBase(rule.id);
     const resolved = resolveSiteRule(pack, rule);
     const patched = patchRecipe(base && resolveSiteRule(base.pack, base.rule), {...resolved, mode: rule.mode ?? profile?.mode});

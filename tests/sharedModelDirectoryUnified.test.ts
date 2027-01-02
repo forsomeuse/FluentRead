@@ -737,4 +737,113 @@ describe('local-translation artifactStore shared model directory integration', (
         stored.set('FluentRead/ocr/m/r/f0.bin', {bytes: new TextEncoder().encode('9'), lastModified: fixedMtime});
         await expect((await cache.match('https://example.test/f0.bin'))!.text()).rejects.toThrow('校验失败');
     });
+
+    it('guards against stale in-flight IDB reads and writes overwriting newer directory cache state', async () => {
+        resetSharedModelDirectoryCache();
+        const staleHandle = {kind: 'directory', name: 'stale', queryPermission: async () => 'granted'} as unknown as FileSystemDirectoryHandle;
+        const freshHandle = {kind: 'directory', name: 'fresh', queryPermission: async () => 'granted'} as unknown as FileSystemDirectoryHandle;
+        const pendingGets: Array<{resolve: (value: unknown) => void; reject: (error: unknown) => void}> = [];
+        let finishPut: (() => void) | undefined;
+
+        const makeTx = (holdPut = false) => {
+            const tx: Record<string, any> = {};
+            tx.objectStore = () => ({
+                get: () => {
+                    const req: Record<string, any> = {};
+                    pendingGets.push({
+                        resolve: (value) => {
+                            req.result = value;
+                            req.onsuccess?.();
+                        },
+                        reject: (error) => {
+                            req.error = error;
+                            req.onerror?.();
+                        },
+                    });
+                    return req;
+                },
+                put: (_value: unknown) => {
+                    const req: Record<string, any> = {result: undefined};
+                    const complete = () => {
+                        req.onsuccess?.();
+                        tx.oncomplete?.();
+                    };
+                    if (holdPut) finishPut = complete;
+                    else queueMicrotask(complete);
+                    return req;
+                },
+                delete: () => {
+                    const req: Record<string, any> = {result: undefined};
+                    queueMicrotask(() => {
+                        req.onsuccess?.();
+                        tx.oncomplete?.();
+                    });
+                    return req;
+                },
+            });
+            return tx;
+        };
+
+        let holdNextPut = false;
+        const database = {
+            objectStoreNames: {contains: () => true},
+            createObjectStore: vi.fn(),
+            close: vi.fn(),
+            transaction: () => makeTx(holdNextPut),
+        };
+        vi.stubGlobal('indexedDB', {
+            open: () => {
+                const req: Record<string, any> = {result: database};
+                queueMicrotask(() => req.onsuccess?.());
+                return req;
+            },
+        });
+        vi.stubGlobal('window', {showDirectoryPicker: async () => freshHandle});
+
+        // Case 1: stale read resolves AFTER disconnect -> must not repopulate cache with stale handle.
+        const staleReadPromise = getStoredSharedModelDirectoryHandle();
+        await new Promise(resolve => setTimeout(resolve, 0));
+        await disconnectSharedModelDirectory();
+        pendingGets.shift()!.resolve(staleHandle);
+        await expect(staleReadPromise).resolves.toBe(staleHandle);
+        await expect(getStoredSharedModelDirectoryHandle()).resolves.toBeUndefined();
+
+        // Case 2: stale read rejects AFTER cache invalidation -> must not invalidate newer state.
+        resetSharedModelDirectoryCache();
+        const failingReadPromise = getStoredSharedModelDirectoryHandle();
+        await new Promise(resolve => setTimeout(resolve, 0));
+        await chooseSharedModelDirectory();
+        pendingGets.shift()!.reject(new Error('stale read error'));
+        await expect(failingReadPromise).rejects.toThrow('stale read error');
+        await expect(getStoredSharedModelDirectoryHandle()).resolves.toBe(freshHandle);
+
+        // Case 3: in-flight write completes AFTER resetSharedModelDirectoryCache -> must not resurrect cache.
+        holdNextPut = true;
+        const writePromise = chooseSharedModelDirectory();
+        await new Promise(resolve => setTimeout(resolve, 0));
+        resetSharedModelDirectoryCache();
+        holdNextPut = false;
+        finishPut!();
+        await writePromise;
+        const afterResetRead = getStoredSharedModelDirectoryHandle();
+        await new Promise(resolve => setTimeout(resolve, 0));
+        pendingGets.shift()!.resolve(staleHandle);
+        await expect(afterResetRead).resolves.toBe(staleHandle);
+
+        // Case 4: write failure after another invalidation leaves cache generation untouched.
+        const failingTx = {
+            objectStore: () => ({
+                put: () => {
+                    const req: Record<string, any> = {error: new Error('write failed')};
+                    queueMicrotask(() => {
+                        resetSharedModelDirectoryCache();
+                        req.onerror?.();
+                    });
+                    return req;
+                },
+            }),
+        };
+        database.transaction = () => failingTx as Record<string, any>;
+        await expect(chooseSharedModelDirectory()).rejects.toThrow('write failed');
+    });
 });

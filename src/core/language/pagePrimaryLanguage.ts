@@ -33,6 +33,7 @@ const TIE_BREAKER_DOMINANCE_THRESHOLD = 0.7;
 const MAX_RUNNER_UP_SHARE = 0.2;
 const MAX_TIE_BREAKER_RUNNER_UP_SHARE = 0.15;
 
+/** 判断节点是否属于脚本/控件/隐藏或扩展自有 UI 子树，抽样时直接跳过。 */
 function isSkippedElement(element: Element): boolean {
     if (SKIP_TAGS.has(element.localName.toLowerCase())) return true;
     if (element.hasAttribute('hidden') || element.getAttribute('aria-hidden') === 'true') return true;
@@ -45,6 +46,7 @@ function normalizeSample(value: string): string {
     return value.replace(/\s+/gu, ' ').trim();
 }
 
+/** 提取元素直接子文本节点并规范空白，用于采集非标准正文块文本。 */
 function extractDirectText(element: Element): string {
     const parts: string[] = [];
     for (let child = element.firstChild; child; child = child.nextSibling) {
@@ -53,6 +55,7 @@ function extractDirectText(element: Element): string {
     return normalizeSample(parts.join(' '));
 }
 
+/** 选择正文抽样根节点：优先可见且内容充足的 main/article 容器，否则回退 body。 */
 function resolveSamplingRoot(doc: Document): Element | null {
     const body = doc.body;
     if (!body) return null;
@@ -65,6 +68,7 @@ function resolveSamplingRoot(doc: Document): Element | null {
 
 /** 无布局重排的有界页面正文抽样；不调用 getComputedStyle 或 getBoundingClientRect。 */
 export function samplePageTextBlocks(doc: Document): string[] {
+    // 步骤 1：解析正文抽样根节点并初始化去重样本收集器。
     const root = resolveSamplingRoot(doc);
     if (!root) return [];
 
@@ -79,6 +83,7 @@ export function samplePageTextBlocks(doc: Document): string[] {
         return samples.length >= MAX_SAMPLES || totalChars >= MAX_TOTAL_SAMPLE_CHARS;
     };
 
+    // 步骤 2：在节点访问上限内执行深度优先遍历，优先采集语义正文块或直接文本。
     const stack: Element[] = [root];
     let visited = 0;
     while (stack.length > 0 && visited < MAX_VISITED_ELEMENTS) {
@@ -99,6 +104,7 @@ export function samplePageTextBlocks(doc: Document): string[] {
         }
     }
 
+    // 步骤 3：配额仍有富余时追加页面标题作为辅助样本。
     if (samples.length > 0 && samples.length < MAX_SAMPLES && totalChars < MAX_TOTAL_SAMPLE_CHARS && doc.title) {
         pushSample(normalizeSample(doc.title), MIN_BLOCK_SAMPLE_CHARS);
     }
@@ -113,6 +119,7 @@ export function detectPagePrimaryLanguage(
     samples: readonly string[],
     documentLang?: string,
 ): string | undefined {
+    // 步骤 1：逐块调用统一语言识别并按有界字符权重累计投票。
     const specificScores = new Map<string, number>();
     let neutralChineseWeight = 0;
     let totalIdentifiedWeight = 0;
@@ -138,11 +145,13 @@ export function detectPagePrimaryLanguage(
         }
     }
 
+    // 步骤 2：校验总有效权重与最小块数门槛，不足时直接放弃推断。
     if (totalIdentifiedWeight < MIN_TOTAL_IDENTIFIED_WEIGHT ||
         (identifiedBlocks < 2 && totalIdentifiedWeight < SINGLE_BLOCK_CONFIDENT_WEIGHT)) {
         return undefined;
     }
 
+    // 步骤 3：利用明确的简繁票数或 html[lang] 消歧简繁同形中性汉字权重。
     const normalizedDocLang = documentLang ? normalizeDetectedLanguageCode(documentLang) : '';
     if (neutralChineseWeight > 0) {
         const hans = specificScores.get('zh-Hans') ?? 0;
@@ -156,6 +165,7 @@ export function detectPagePrimaryLanguage(
         }
     }
 
+    // 步骤 4：选出领先与次高语言，并按主占比与 html[lang] 弱辅助阈值决定是否采信。
     let topLang: string | undefined;
     let topScore = 0;
     let runnerUpScore = 0;

@@ -160,6 +160,16 @@ describe('Four-layer local redacted DOM snapshot engine', () => {
             readComputedStyle: () => null,
         });
         expect(fallbackSnapshot.computedStyleSummary).toEqual({});
+
+        // Truncation across 1/2/3/4-byte UTF-8 characters preserves valid character boundaries.
+        const utf8Doc = parseHTML('<!doctype html><html><body><p id="u">aé中🚀'.repeat(160) + '</p></body></html>').document;
+        const utf8Snap = createRedactedDomSnapshot(utf8Doc.getElementById('u')!, {
+            url: 'https://shadow.example.com/utf8',
+            textMode: 'pii-masked-only',
+            maxHtmlBytes: 512,
+        });
+        expect(new TextEncoder().encode(utf8Snap.minimalHtml).byteLength).toBeLessThanOrEqual(512);
+        expect(utf8Snap.minimalHtml.endsWith('<!-- truncated -->')).toBe(true);
     });
 
     it('builds allowlisted SiteAdaptationDiagnosticBundle, formats Issue Markdown, and collects from content DOM', () => {

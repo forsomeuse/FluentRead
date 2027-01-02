@@ -1,15 +1,27 @@
 /**
  * @file src/core/site-adaptation/domSnapshot.ts
  * 文件职责：为站点适配故障排查生成经过四重本地脱敏的最小可复现 DOM 骨架、安全 URL 与白名单计算样式快照。
- * 主要内容：实现无全局副作用的 URL 清洗、结构属性白名单投影、基于 core/privacy 六类 PII 检测与结构化假文模式的双层文本脱敏、14 项布局计算样式提取，以及节点数/祖先深度/字节体积硬上限与开放 ShadowRoot 宿主链追踪。
+ * 主要内容：定义结构属性与 15 项布局计算样式白名单、容量硬上限，结合 `snapshotRedaction.ts` 的 URL 与文本脱敏能力，完成开放 ShadowRoot 宿主链追踪、祖先最小子树投影及 UTF-8 字节预算截断。
  * 模块边界：纯领域算法，仅消费显式传入的 Element、URL 字符串与注入式 readComputedStyle 端口，绝不访问全局 window/document、不修改宿主 DOM、不发起网络请求。
  */
 
-import {createPrivacyDetector} from '@/src/core/privacy/detect';
-import {formatPrivacyMaskedDisplay, type PrivacyMaskedCategory} from '@/src/core/privacy/maskDisplay';
-import {PRIVACY_CATEGORIES} from '@/src/core/privacy/policy';
+import {
+    createSnapshotRedactor,
+    sanitizeSnapshotPathname,
+    sanitizeSnapshotUrl,
+    SNAPSHOT_MAX_TEXT_CHUNK_LENGTH,
+    transformSnapshotTextNode,
+    type DomSnapshotRedactionSummary,
+    type SanitizedUrlResult,
+    type SnapshotTextMode,
+} from './snapshotRedaction';
 
-export type SnapshotTextMode = 'structural-lorem' | 'pii-masked-only';
+export {
+    sanitizeSnapshotUrl,
+    type DomSnapshotRedactionSummary,
+    type SanitizedUrlResult,
+    type SnapshotTextMode,
+};
 
 export const SNAPSHOT_ALLOWED_ATTRIBUTES = Object.freeze([
     'id',
@@ -48,7 +60,7 @@ export const SNAPSHOT_DEFAULT_LIMITS = Object.freeze({
     maxAncestorDepth: 6,
     maxNodes: 120,
     maxHtmlBytes: 24 * 1024,
-    maxTextChunkLength: 2048,
+    maxTextChunkLength: SNAPSHOT_MAX_TEXT_CHUNK_LENGTH,
     maxAttributeLength: 256,
     maxShadowHostHops: 8,
 });
@@ -58,20 +70,6 @@ export type ComputedStyleSource =
     | Readonly<Record<string, string | undefined>>;
 
 export type ReadComputedStylePort = (element: Element) => ComputedStyleSource | null | undefined;
-
-export interface DomSnapshotRedactionSummary {
-    piiHits: number;
-    piiByCategory: Partial<Record<PrivacyMaskedCategory, number>>;
-    droppedAttributes: number;
-    truncatedNodes: number;
-    urlSegmentsRedacted: number;
-}
-
-export interface SanitizedUrlResult {
-    sanitizedOrigin: string;
-    sanitizedPathname: string;
-    redactedSegments: number;
-}
 
 export interface RedactedDomSnapshotOptions {
     url: string;
@@ -101,25 +99,14 @@ const ALLOWED_ATTRIBUTE_SET = new Set<string>(SNAPSHOT_ALLOWED_ATTRIBUTES);
 const CODE_TAGS = new Set(['code', 'pre', 'kbd', 'samp']);
 const SKIPPED_SUBTREE_TAGS = new Set(['script', 'style', 'noscript', 'template', 'iframe', 'object', 'embed']);
 const VOID_TAGS = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr']);
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
-const LONG_DIGITS_RE = /^\d{5,}$/u;
-const OPAQUE_TOKEN_RE = /^[A-Za-z0-9_-]{24,}$/u;
-const HANDLE_SEGMENT_RE = /^@[\p{L}\p{N}._-]{1,64}$/u;
-const CJK_CHAR_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
-const FULL_PRIVACY_POLICY = Object.freeze({
-    enabled: true,
-    mode: 'mask' as const,
-    categories: [...PRIVACY_CATEGORIES],
-});
 
-const LATIN_LOREM = 'Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. ';
-const CJK_LOREM = '示例正文片段，用于复现当前站点的双语翻译排版与节点保护边界。';
-
+/** 将数值参数收敛至指定闭区间，非有限数回退默认值。 */
 function clampInt(value: number | undefined, fallback: number, min: number, max: number): number {
     if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
     return Math.min(max, Math.max(min, Math.trunc(value)));
 }
 
+/** 转义 HTML 文本节点中的特殊标记字符。 */
 function escapeHtmlText(value: string): string {
     return value
         .replaceAll('&', '&amp;')
@@ -127,139 +114,18 @@ function escapeHtmlText(value: string): string {
         .replaceAll('>', '&gt;');
 }
 
-function escapeHtmlAttribute(value: string): string {
-    return escapeHtmlText(value).replaceAll('"', '&quot;');
+/** 计算单个 Unicode 字符在 UTF-8 编码下的字节长度，避免截断循环内反复分配 Uint8Array。 */
+function utf8CharByteLength(char: string): number {
+    const codePoint = char.codePointAt(0)!;
+    if (codePoint <= 0x7f) return 1;
+    if (codePoint <= 0x7ff) return 2;
+    if (codePoint <= 0xffff) return 3;
+    return 4;
 }
 
-function createRedactor(customTerms: readonly string[], summary: DomSnapshotRedactionSummary) {
-    const detect = createPrivacyDetector(FULL_PRIVACY_POLICY, customTerms);
-    return (raw: string): {text: string; hadPii: boolean} => {
-        if (!raw) return {text: '', hadPii: false};
-        const bounded = raw.length > SNAPSHOT_DEFAULT_LIMITS.maxTextChunkLength
-            ? raw.slice(0, SNAPSHOT_DEFAULT_LIMITS.maxTextChunkLength)
-            : raw;
-        const spans = detect(bounded);
-        if (spans.length === 0) return {text: bounded, hadPii: false};
-        let cursor = 0;
-        let output = '';
-        for (const span of spans) {
-            output += bounded.slice(cursor, span.start);
-            output += formatPrivacyMaskedDisplay(bounded.slice(span.start, span.end), span.category);
-            cursor = span.end;
-            summary.piiHits += 1;
-            summary.piiByCategory[span.category] = (summary.piiByCategory[span.category] ?? 0) + 1;
-        }
-        output += bounded.slice(cursor);
-        return {text: output, hadPii: true};
-    };
-}
-
-function sanitizePathnameInternal(
-    pathname: string,
-    redact: (value: string) => {text: string; hadPii: boolean},
-): {pathname: string; redactedSegments: number} {
-    const rawSegments = pathname.split('/');
-    let redactedSegments = 0;
-    const cleaned = rawSegments.map((segment) => {
-        if (!segment) return '';
-        let decoded = segment;
-        try {
-            decoded = decodeURIComponent(segment);
-        } catch {
-            // 保留原始片段继续做敏感信息检测
-        }
-        if (UUID_RE.test(decoded)) {
-            redactedSegments += 1;
-            return ':uuid';
-        }
-        if (HANDLE_SEGMENT_RE.test(decoded)) {
-            redactedSegments += 1;
-            return ':@handle';
-        }
-        if (LONG_DIGITS_RE.test(decoded) || OPAQUE_TOKEN_RE.test(decoded)) {
-            redactedSegments += 1;
-            return ':id';
-        }
-        const checked = redact(decoded);
-        if (checked.hadPii) {
-            redactedSegments += 1;
-            return ':redacted';
-        }
-        return decoded.length > 48 ? `${decoded.slice(0, 48)}...` : decoded;
-    });
-    return {
-        pathname: cleaned.join('/'),
-        redactedSegments,
-    };
-}
-
-/** 清洗 URL：剥离 query/hash，拦截非 http(s) 协议路径泄漏，并对路径中的 UUID/长数字/句柄/敏感段占位替换。 */
-export function sanitizeSnapshotUrl(rawUrl: string, customTerms: readonly string[] = []): SanitizedUrlResult {
-    const summary: DomSnapshotRedactionSummary = {
-        piiHits: 0,
-        piiByCategory: {},
-        droppedAttributes: 0,
-        truncatedNodes: 0,
-        urlSegmentsRedacted: 0,
-    };
-    const redact = createRedactor(customTerms, summary);
-    let parsed: URL;
-    try {
-        parsed = new URL(rawUrl);
-    } catch {
-        return {sanitizedOrigin: 'unknown', sanitizedPathname: '/', redactedSegments: 0};
-    }
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-        return {
-            sanitizedOrigin: parsed.protocol.replace(/:$/u, ''),
-            sanitizedPathname: '/',
-            redactedSegments: parsed.pathname && parsed.pathname !== '/' ? 1 : 0,
-        };
-    }
-    const pathResult = sanitizePathnameInternal(parsed.pathname, redact);
-    const strippedQueryOrHash = (parsed.search ? 1 : 0) + (parsed.hash ? 1 : 0);
-    return {
-        sanitizedOrigin: parsed.origin,
-        sanitizedPathname: pathResult.pathname,
-        redactedSegments: pathResult.redactedSegments + strippedQueryOrHash,
-    };
-}
-
-function buildLengthMatchedPlaceholder(sample: string): string {
-    const trimmed = sample.trim();
-    if (!trimmed) return sample;
-    if (HANDLE_SEGMENT_RE.test(trimmed)) return sample.replace(trimmed, '@user_handle');
-    const source = CJK_CHAR_RE.test(trimmed) ? CJK_LOREM : LATIN_LOREM;
-    const targetChars = Array.from(trimmed).length;
-    let built = '';
-    while (Array.from(built).length < targetChars) {
-        built += source;
-    }
-    const replacement = Array.from(built).slice(0, targetChars).join('').trimEnd();
-    const leading = sample.match(/^\s*/u)![0];
-    const trailing = sample.match(/\s*$/u)![0];
-    return `${leading}${replacement}${trailing}`;
-}
-
-function transformTextNode(
-    raw: string,
-    mode: SnapshotTextMode,
-    insideCode: boolean,
-    redact: (value: string) => {text: string; hadPii: boolean},
-): string {
-    const redacted = redact(raw);
-    if (mode === 'pii-masked-only') return redacted.text;
-    if (insideCode) return 'CODE_TOKEN';
-    if (redacted.hadPii) {
-        return redacted.text
-            .split(/(\S*\*\S*)/gu)
-            .map((part) => (!part || part.includes('*') ? part : buildLengthMatchedPlaceholder(part)))
-            .join('');
-    }
-    return buildLengthMatchedPlaceholder(redacted.text);
-}
-
+/** 向上追踪开放 ShadowRoot 宿主链（最多 maxShadowHostHops 层），输出由外到内的宿主标签名。 */
 function inspectShadowHostChain(element: Element): {isInOpenShadowDom: boolean; shadowHostChain: string[]} {
+    // 步骤 1：逐层上溯至当前树根节点，若为 DocumentFragment 且带 host 则记录宿主标签名。
     const chain: string[] = [];
     let current: Node | null = element;
     for (let hop = 0; hop < SNAPSHOT_DEFAULT_LIMITS.maxShadowHostHops && current; hop += 1) {
@@ -274,6 +140,7 @@ function inspectShadowHostChain(element: Element): {isInOpenShadowDom: boolean; 
             break;
         }
     }
+    // 步骤 2：反转为外层到内层顺序便于排查嵌套封装。
     chain.reverse();
     return {
         isInOpenShadowDom: chain.length > 0,
@@ -281,10 +148,12 @@ function inspectShadowHostChain(element: Element): {isInOpenShadowDom: boolean; 
     };
 }
 
+/** 调用注入端口读取白名单计算样式，过滤包含 url(...) 的潜在隐私泄漏值并限制单项长度。 */
 function extractComputedStyleSummary(
     element: Element,
     readComputedStyle?: ReadComputedStylePort,
 ): Record<string, string> {
+    // 步骤 1：安全调用注入读取器；宿主抛错或返回空值时降级为空摘要。
     if (!readComputedStyle) return {};
     let source: ComputedStyleSource | null | undefined;
     try {
@@ -293,6 +162,7 @@ function extractComputedStyleSummary(
         return {};
     }
     if (!source || typeof source !== 'object') return {};
+    // 步骤 2：仅提取白名单布局样式属性并丢弃含 url(...) 的取值。
     const summary: Record<string, string> = {};
     for (const property of SNAPSHOT_COMPUTED_STYLE_PROPERTIES) {
         let rawValue = '';
@@ -317,6 +187,7 @@ export function createRedactedDomSnapshot(
     targetElement: Element,
     options: RedactedDomSnapshotOptions,
 ): RedactedDomSnapshot {
+    // 步骤 1：归一化模式与安全上限，初始化脱敏器与汇总统计。
     const textMode: SnapshotTextMode = options.textMode === 'pii-masked-only' ? 'pii-masked-only' : 'structural-lorem';
     const customTerms = options.customTerms ?? [];
     const maxAncestorDepth = clampInt(options.maxAncestorDepth, SNAPSHOT_DEFAULT_LIMITS.maxAncestorDepth, 1, 12);
@@ -330,15 +201,16 @@ export function createRedactedDomSnapshot(
         truncatedNodes: 0,
         urlSegmentsRedacted: 0,
     };
-    const redact = createRedactor(customTerms, redactionSummary);
+    const redact = createSnapshotRedactor(customTerms, redactionSummary);
 
+    // 步骤 2：清洗页面 URL、探测 Shadow DOM 宿主链并读取白名单计算样式。
     const sanitizedUrl = sanitizeSnapshotUrl(options.url, customTerms);
     redactionSummary.urlSegmentsRedacted = sanitizedUrl.redactedSegments;
 
     const shadowInfo = inspectShadowHostChain(targetElement);
     const computedStyleSummary = extractComputedStyleSummary(targetElement, options.readComputedStyle);
 
-    // 向上回溯至多 maxAncestorDepth 层语义祖先，构造包含目标节点的最小锚定子树。
+    // 步骤 3：向上回溯至多 maxAncestorDepth 层语义祖先，构造包含目标节点的最小锚定子树。
     const ancestry: Element[] = [targetElement];
     let cursor = targetElement.parentElement;
     while (cursor && ancestry.length <= maxAncestorDepth) {
@@ -358,8 +230,8 @@ export function createRedactedDomSnapshot(
             if (name === 'href') {
                 const rawHref = attr.value.trim();
                 if (rawHref.startsWith('/') && !rawHref.startsWith('//')) {
-                    const sanitizedPath = sanitizePathnameInternal(rawHref.split(/[?#]/u)[0]!, redact);
-                    parts.push(`href="${escapeHtmlAttribute(sanitizedPath.pathname)}"`);
+                    const sanitizedPath = sanitizeSnapshotPathname(rawHref.split(/[?#]/u)[0]!, redact);
+                    parts.push(`href="${escapeHtmlText(sanitizedPath.pathname).replaceAll('"', '&quot;')}"`);
                 } else {
                     redactionSummary.droppedAttributes += 1;
                 }
@@ -371,7 +243,7 @@ export function createRedactedDomSnapshot(
             }
             const boundedValue = attr.value.slice(0, SNAPSHOT_DEFAULT_LIMITS.maxAttributeLength);
             const maskedValue = redact(boundedValue).text;
-            parts.push(`${name}="${escapeHtmlAttribute(maskedValue)}"`);
+            parts.push(`${name}="${escapeHtmlText(maskedValue).replaceAll('"', '&quot;')}"`);
         }
         if (element === targetElement) {
             parts.push('data-fr-snapshot-target="true"');
@@ -383,7 +255,7 @@ export function createRedactedDomSnapshot(
         if (node.nodeType === 3) {
             const raw = (node as Text).data;
             if (!raw.trim()) return '';
-            return escapeHtmlText(transformTextNode(raw, textMode, insideCode, redact));
+            return escapeHtmlText(transformSnapshotTextNode(raw, textMode, insideCode, redact));
         }
         if (node.nodeType !== 1) return '';
         const element = node as Element;
@@ -420,17 +292,17 @@ export function createRedactedDomSnapshot(
         return `<${tag}${attrs}>${childrenHtml.join('')}</${tag}>`;
     };
 
+    // 步骤 4：序列化最小子树并在超出 UTF-8 字节预算时按完整 Unicode 字符安全截断。
     let minimalHtml = serializeNode(rootElement, rootElement === targetElement, false);
     const encoder = new TextEncoder();
     if (encoder.encode(minimalHtml).byteLength > maxHtmlBytes) {
         const suffix = '<!-- truncated -->';
         const suffixBytes = encoder.encode(suffix).byteLength;
         const budget = Math.max(0, maxHtmlBytes - suffixBytes);
-        const chars = Array.from(minimalHtml);
         let kept = '';
         let usedBytes = 0;
-        for (const char of chars) {
-            const charBytes = encoder.encode(char).byteLength;
+        for (const char of minimalHtml) {
+            const charBytes = utf8CharByteLength(char);
             if (usedBytes + charBytes > budget) break;
             kept += char;
             usedBytes += charBytes;

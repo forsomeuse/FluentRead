@@ -5,6 +5,8 @@
  * 模块边界：本文件只做确定性的输入校验与字符串清洗，不访问浏览器 API、存储或翻译业务配置。
  */
 
+import {truncateUtf16} from '@/src/shared/function/truncateUtf16';
+
 export const STATS_MAX_IDENTIFIER_LENGTH = 200 as const;
 export const STATS_MAX_TIMESTAMP = 8_640_000_000_000_000 as const;
 
@@ -13,15 +15,17 @@ let generatedEventSequence = 0;
 /** 仅接受普通对象（拒绝 null、数组和自定义原型对象）。 */
 export {isPlainRecord} from '@/src/shared/function/guards';
 
-/** 按白名单清洗标识文本：移除控制字符、折叠空白并截断到安全长度。 */
+/** 按白名单清洗标识文本：移除控制字符、折叠空白并按完整 UTF-16 代理对边界截断到安全长度。 */
 export function normalizeIdentifier(value: unknown, label: string, allowEmpty = false): string {
+    // 步骤 1：校验字符串类型并归一化 NFC、清除控制字符与多余空白。
     if (typeof value !== 'string') throw new TypeError(`${label} 必须是字符串`);
-    const normalized = value
+    const cleaned = value
         .normalize('NFC')
         .replace(/[\u0000-\u001F\u007F]/gu, '')
         .replace(/\s+/gu, ' ')
-        .trim()
-        .slice(0, STATS_MAX_IDENTIFIER_LENGTH);
+        .trim();
+    // 步骤 2：安全截断避免拆开 emoji/增补平面代理对，并校验非空约束。
+    const normalized = truncateUtf16(cleaned, STATS_MAX_IDENTIFIER_LENGTH);
     if (!normalized && !allowEmpty) throw new TypeError(`${label} 不能为空`);
     return normalized;
 }

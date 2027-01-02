@@ -29,7 +29,9 @@ function plain(element: Element, tag: string): boolean {
     return element.localName === tag && !blockedAttributes.some(attribute => element.hasAttribute(attribute));
 }
 
+/** 校验元素是否为已核实 Facebook 公开帖中的“最相关”评论排序菜单按钮。 */
 function isCommentSort(button: Element, span: Element, article: Element): boolean {
+    // 步骤 1：核验菜单语义属性、字面文本与装饰性 SVG 下拉箭头结构。
     if (button.getAttribute('aria-haspopup') !== 'menu' || button.getAttribute('aria-expanded') !== 'false'
         || span.getAttribute('dir') !== 'auto' || directText(span) !== '最相关' || text(span) !== '最相关') return false;
     const decoration = onlyChild(span, 'div');
@@ -40,6 +42,7 @@ function isCommentSort(button: Element, span: Element, article: Element): boolea
     const svg = onlyChild(parts[1]!, 'svg');
     if (!svg || svg.getAttribute('aria-hidden') !== 'true' || text(svg) !== ''
         || children(svg).length !== 1 || children(svg)[0]!.localName !== 'path') return false;
+    // 步骤 2：回溯评论 pane 外壳并确认紧邻的评论区包含带 lang 的正文节点。
     const parent = button.parentElement!, header = parent.parentElement!, pane = header.parentElement;
     if (!pane || ![parent, header, pane].every(node => plain(node, 'div') && directText(node) === '')
         || onlyChild(parent, 'div') !== button || onlyChild(header, 'div') !== parent
@@ -51,7 +54,9 @@ function isCommentSort(button: Element, span: Element, article: Element): boolea
         nativeElements(comment, 'span[dir="auto"][lang]').length === 1);
 }
 
+/** 判定目标元素是否属于受保护的 Facebook 公开帖分享计数、展开回复或排序按钮。 */
 function computeFacebookPublicPostControl(element: Element): boolean {
+    // 步骤 1：先按原生按钮结构与中文控件字面格式快速排除普通正文。
     const button = element.closest('div[role="button"][tabindex="0"]');
     if (!button || isOwned(element) || button.closest(bodySelector) || nativeElements(button, bodySelector).length > 0
         || ['contenteditable', 'href', 'aria-label', 'aria-labelledby'].some(attribute => button.hasAttribute(attribute))
@@ -63,6 +68,7 @@ function computeFacebookPublicPostControl(element: Element): boolean {
     const sort = directText(span) === '最相关';
     // 普通段落与控件文案先排除，不为它们扫描全页 ID 或 main article。
     if (!share && !expand && !sort) return false;
+    // 步骤 2：核验主帖 dialog 上下文后分派至排序菜单或分享/展开回复结构校验。
     const dialog = button.closest('[role="dialog"][aria-modal="true"]');
     if (!dialog) return false;
     const heading = nativeElements(dialog, 'h2[dir="auto"]').find(node => !node.closest('[role="article"]'));
@@ -80,6 +86,7 @@ export function isFacebookPublicPostControl(element: Element): boolean {
     return readFacebookSyncCache(controlReadCache, element, () => computeFacebookPublicPostControl(element));
 }
 
+/** 为内置 Facebook 适配器叠加分享计数、全部回复与评论排序菜单保护。 */
 export function withFacebookPublicPostControlsProtection(adapter: TranslationSiteAdapter): TranslationSiteAdapter {
     return withFacebookPublicPostProtection(adapter, isFacebookPublicPostControl,
         'facebook-public-post:ui-control', ['lang', 'aria-hidden', 'aria-haspopup', 'aria-expanded']);

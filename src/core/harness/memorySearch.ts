@@ -25,18 +25,17 @@ export interface MemoryRecord {
 }
 
 /**
- * Bigram tokenizer: ASCII word runs + CJK bigrams (sliding windows of two
- * consecutive CJK chars; a CJK run shorter than 2 chars contributes single
- * chars). Bigrams carry far more information than single chars, which makes
- * Chinese recall noticeably more precise — "苹果" no longer partially matches
- * "水果摊" through the shared char "果".
+ * 二元分词器：提取 ASCII 词段与连续中文二元窗口（单字中文直接保留），
+ * 提升中文检索精确度，避免仅因共享单个汉字产生误召回。
  */
 export function tokenizeBigram(text: string): string[] {
+  // 步骤 1：转小写并提取 ASCII 单词或标识符词元。
   const lower = text.toLowerCase();
   const tokens: string[] = [];
   const ascii = /[a-z0-9_]+/g;
   let match: RegExpExecArray | null;
   while ((match = ascii.exec(lower)) !== null) tokens.push(match[0]);
+  // 步骤 2：遍历连续中文片段生成滑窗二元词（单字片段原样保留）。
   const cjkRuns = lower.match(/[\u4e00-\u9fff]+/g) ?? [];
   for (const run of cjkRuns) {
     if (run.length === 1) {
@@ -52,7 +51,7 @@ export function tokenSetBigram(text: string): Set<string> {
   return new Set(tokenizeBigram(text));
 }
 
-/** Loose matching signal: pure CJK unigrams (never used alone). */
+/** 弱匹配信号：提取纯中文单字集合（仅作为辅助分数，绝不单独触发命中）。 */
 export function cjkUnigrams(text: string): Set<string> {
   const set = new Set<string>();
   const runs = text.toLowerCase().match(/[\u4e00-\u9fff]+/g) ?? [];
@@ -60,7 +59,7 @@ export function cjkUnigrams(text: string): Set<string> {
   return set;
 }
 
-/** Jaccard similarity of two token sets, 0..1. */
+/** 计算两个词元集合的 Jaccard 相似度（0..1）。 */
 export function jaccard(a: Set<string>, b: Set<string>): number {
   if (a.size === 0 && b.size === 0) return 0;
   let intersection = 0;
@@ -69,22 +68,22 @@ export function jaccard(a: Set<string>, b: Set<string>): number {
 }
 
 export interface RankOptions {
-  /** Current time as epoch ms; injectable for tests. */
+  /** 当前时间戳（毫秒），测试场景可注入覆盖。 */
   now?: number;
-  /** Recency half-life in days. */
+  /** 新鲜度衰减半衰期（天）。 */
   recencyHalfLifeDays?: number;
 }
 
 export interface ScoredRecord {
   record: MemoryRecord;
   score: number;
-  /** Human-readable hit reasons (query ranking only; absent for hot set). */
+  /** 人类可读的命中原因列表（仅查询排序输出）。 */
   reasons?: string[];
 }
 
 const ACCESS_BOOST_CAP = 1.5;
 
-/** Most-recent activity time: updates and recall hits both refresh freshness. */
+/** 计算记录最近活跃时间：取更新与访问时间较晚者用于新鲜度衰减。 */
 function lastActive(record: MemoryRecord): number {
   const updated = Date.parse(record.updatedAt);
   if (record.accessedAt !== null) {
@@ -95,16 +94,12 @@ function lastActive(record: MemoryRecord): number {
 }
 
 /**
- * Minimum matching strength (base score) for a record to be considered a hit.
- * Base contributions: substring hit = 3, tag hit = 1.5, bigram Jaccard ≤ 2,
- * unigram Jaccard ≤ 0.8 (pure single-char coincidence can never reach 1.0).
- * A threshold of 1.0 therefore keeps every strong match (substring/tag/decent
- * bigram) while discarding pure single-char noise — the source of "unrelated
- * association" on short queries like "ok了吗".
+ * 判定记录命中的最小基础分阈值：整串命中 3、标签命中 1.5、二元 Jaccard 最高 2、
+ * 单字 Jaccard 最高 0.8（纯单字巧合永远无法达到 1.0），因此 1.0 可保留全部强匹配并滤除短查询噪声。
  */
 export const MATCH_BASE_MIN = 1.0;
 
-/** Common filler words that carry no retrieval information. */
+/** 无检索价值的常见停用词集合。 */
 const STOPWORDS = new Set([
   '的', '了', '吗', '呢', '啊', '哦', '嗯', '哟', '吧', '呀', '哈', '嘿', '喂',
   '是', '在', '和', '与', '或', '及', '把', '被', '给', '向', '从', '到', '于', '对', '就', '都', '也', '还', '但', '而', '则', '且',
@@ -115,10 +110,7 @@ const STOPWORDS = new Set([
 ]);
 
 /**
- * Whether a query carries enough retrieval information to bother searching.
- * Short/filler queries ("ok了吗", "可以吗") would otherwise surface weak
- * matches — pure token waste. Requires ≥2 meaningful CJK chars or ≥1 ASCII
- * word of length ≥3.
+ * 判断查询是否包含足够检索信息：至少含 2 个非停用汉字或 1 个长度 ≥3 的 ASCII 词。
  */
 export function hasMeaningfulQuery(query: string): boolean {
   let meaningfulCjk = 0;
@@ -131,18 +123,16 @@ export function hasMeaningfulQuery(query: string): boolean {
 }
 
 /**
- * BM25-style term-frequency signal (single-document collection, no idf).
- * Query bigram tokens are matched against content bigram frequencies with
- * length normalization: short content is rewarded for hits, long content is
- * not penalized for wordiness. Scaled and capped so it can only add up to
- * +2.0 to the base score.
+ * 单文档 BM25 风格词频加分（无 IDF）：对正文长度做归一化并封顶为 +2.0。
  */
 function bm25Tokens(qTokens: ReadonlySet<string>, cTokens: readonly string[]): number {
+  // 步骤 1：统计正文二元词频并初始化长度归一化参数。
   const contentLen = Math.max(1, cTokens.length);
   const freq = new Map<string, number>();
   for (const t of cTokens) freq.set(t, (freq.get(t) ?? 0) + 1);
   const k1 = 1.2;
   const b = 0.75;
+  // 步骤 2：累加查询词元的 BM25 饱和词频贡献并应用上限。
   let sum = 0;
   for (const t of qTokens) {
     const tf = freq.get(t) ?? 0;
@@ -155,10 +145,11 @@ function bm25Tokens(qTokens: ReadonlySet<string>, cTokens: readonly string[]): n
 
 export interface ExplainResult {
   score: number;
-  /** Human-readable reasons, best-contributing first. */
+  /** 人类可读的命中原因列表，按贡献度从高到低排列。 */
   reasons: string[];
 }
 
+/** 预处理单轮检索查询的文本、词元与单字集合，供多条记忆记录复用。 */
 function prepareQuery(query: string) {
   const text = query.trim();
   return {
@@ -170,6 +161,7 @@ function prepareQuery(query: string) {
 
 /** 同一轮排名只解析查询一次；每条正文的分词同时供 Jaccard 与 BM25 使用。 */
 function explainPreparedRecord(record: MemoryRecord, query: ReturnType<typeof prepareQuery>, options: RankOptions & {now: number}): ExplainResult {
+  // 步骤 1：累计整串命中、标签命中与独立词命中基础分。
   const q = query.text;
   if (q === '') return { score: 0, reasons: [] };
 
@@ -202,6 +194,7 @@ function explainPreparedRecord(record: MemoryRecord, query: ReturnType<typeof pr
   }
   if (qwordHits > 0) baseParts.push(`qword(${qwordHits}×1.2)`);
 
+  // 步骤 2：叠加二元 Jaccard、单字 Jaccard 与 BM25 词频信号，并按基础阈值过滤噪声。
   const qBigrams = query.bigrams;
   const contentTokens = tokenizeBigram(record.content);
   const cBigrams = new Set(contentTokens);
@@ -230,6 +223,7 @@ function explainPreparedRecord(record: MemoryRecord, query: ReturnType<typeof pr
 
   if (base < MATCH_BASE_MIN) return { score: 0, reasons };
 
+  // 步骤 3：乘以重要度、时间衰减与访问频次加成并生成可读解释列表。
   const importanceBoost = 1 + (record.importance - 1) * 0.75; // 1.0 / 1.75 / 2.5
   const halfLifeDays = options.recencyHalfLifeDays ?? 90;
   const now = options.now;
@@ -246,16 +240,16 @@ function explainPreparedRecord(record: MemoryRecord, query: ReturnType<typeof pr
   return { score, reasons: reasons.slice(0, 8) };
 }
 
-/** Retired records: expired by TTL. */
+/** 判断记录是否已超过 TTL 过期时间。 */
 export function isExpired(record: MemoryRecord, now: number = Date.now()): boolean {
   return record.expiresAt !== null && Date.parse(record.expiresAt) <= now;
 }
 
 /**
- * Rank non-expired records against a query and return the top `limit`.
- * Records with score 0 are dropped; ties keep insertion order (stable).
+ * 按查询相关性对未过期记忆记录排序并返回前 `limit` 条；得分 0 的记录丢弃，同分保持原序。
  */
 export function rankRecords(records: readonly MemoryRecord[], query: string, limit: number, options: RankOptions = {}): ScoredRecord[] {
+  // 步骤 1：预处理查询并跳过已过期的记忆记录。
   const now = options.now ?? Date.now();
   const scored: ScoredRecord[] = [];
   const prepared = prepareQuery(query);
@@ -264,6 +258,7 @@ export function rankRecords(records: readonly MemoryRecord[], query: string, lim
     const explained = explainPreparedRecord(record, prepared, { ...options, now });
     if (explained.score > 0) scored.push({ record, score: explained.score, reasons: explained.reasons });
   }
+  // 步骤 2：按综合得分降序稳定排序并截取上限条数。
   scored.sort((a, b) => b.score - a.score);
   return scored.slice(0, Math.max(0, limit));
 }

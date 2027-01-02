@@ -212,12 +212,14 @@ export type AddBuiltinGlossaryResult =
 export function addBuiltinGlossary(
     id: string, libraries: readonly GlossaryLibrary[], name: string,
 ): AddBuiltinGlossaryResult {
+    // 步骤 1：校验内置词库 ID、查重来源标识并检查词库数量与总词条容量上限。
     const preset = BUILTIN_GLOSSARIES.find(item => item.id === id);
     if (!preset) return {status: 'unknown'};
     const existing = libraries.find(item => item.preset?.id === id);
     if (existing) return {status: 'existing', library: existing};
     if (libraries.length >= GLOSSARY_LIMITS.libraries
         || libraries.reduce((total, library) => total + library.entries.length, 0) + preset.terms.length > GLOSSARY_LIMITS.totalEntries) return {status: 'capacity'};
+    // 步骤 2：克隆为独立可编辑的用户术语库并附加来源版本元数据。
     const library: GlossaryLibrary = {
         ...createGlossaryLibrary(libraries), name,
         sourceLanguage: preset.sourceLanguage, targetLanguage: preset.targetLanguage,

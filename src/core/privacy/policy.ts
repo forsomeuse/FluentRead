@@ -16,6 +16,7 @@ export const MAX_PRIVACY_TERM_LENGTH = 256;
 export const MAX_PRIVACY_TEXT_LENGTH = 1_000_000;
 export const MAX_PRIVACY_MATCHES = 10_000;
 
+/** 归一化隐私防护策略对象，非法模式回退脱敏且默认排除 network 类别。 */
 export function normalizePrivacyPolicy(value: unknown): PrivacyProtectionPolicy {
     const input = value && typeof value === 'object' ? value as Partial<PrivacyProtectionPolicy> : {};
     return {
@@ -27,6 +28,7 @@ export function normalizePrivacyPolicy(value: unknown): PrivacyProtectionPolicy 
     };
 }
 
+/** 归一化、去重并按容量与单条长度上限截断自定义敏感词列表。 */
 export function normalizePrivacyTerms(value: unknown): string[] {
     if (!Array.isArray(value)) return [];
     return [...new Set(value.filter((item): item is string => typeof item === 'string')
@@ -41,9 +43,11 @@ const messages = {
     PRIVACY_IMAGE_BLOCKED: '隐私防护无法清除图片中的敏感信息，已阻止发送图片。请改用本地文字识别。',
     PRIVACY_SESSION_UNAVAILABLE: '隐私防护无法建立安全会话，已阻止发送。',
 } as const;
+/** 隐私防护稳定异常类型，仅携带固定错误码与静态提示文案。 */
 export class PrivacyProtectionError extends Error {
     readonly kind = 'bad-request';
     readonly retryable = false;
+    /** 依据固定错误码构建不可重试的隐私防护异常实例。 */
     constructor(readonly code: keyof typeof messages) {
         super(messages[code]);
         this.name = 'PrivacyProtectionError';

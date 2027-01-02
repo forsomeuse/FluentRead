@@ -46,6 +46,7 @@ const MIN_BUFFER_SIZE = 256 * 1024 * 1024;
 const MIN_COMPUTE_WORKGROUP_STORAGE_SIZE = 16_384;
 const DEFAULT_WEBGPU_PROBE_TIMEOUT_MS = 2_000;
 
+/** 检查 WebGPU 适配器显存与计算工作组上限是否低于安全阈值。 */
 function hasInsufficientAdapterLimits(limits: WebGpuAdapterLimits | undefined): boolean {
     if (!limits) return false;
     return (typeof limits.maxStorageBufferBindingSize === 'number'
@@ -63,6 +64,7 @@ export async function probeWebGpuAdapter(
     navigatorOverride?: WebGpuProbeNavigator,
     timeoutMs = DEFAULT_WEBGPU_PROBE_TIMEOUT_MS,
 ): Promise<WebGpuDetailedProbeResult> {
+    // 步骤 1：解析运行环境 navigator.gpu.requestAdapter 并绑定超时竞争。
     const unavailable: WebGpuDetailedProbeResult = {available: false, f16: false, info: ''};
     let result = unavailable;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -74,6 +76,7 @@ export async function probeWebGpuAdapter(
             requestAdapter.call(runtimeNavigator!.gpu, {powerPreference: 'high-performance'}),
             new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), timeoutMs); }),
         ]);
+        // 步骤 2：过滤软件渲染器及显存/工作组上限不足适配器，同时探测 shader-f16 支持。
         if (adapter) {
             const adapterInfo = adapter.info;
             const info = [adapterInfo?.vendor, adapterInfo?.architecture, adapterInfo?.device, adapterInfo?.description]
@@ -96,6 +99,7 @@ const GLOBAL_WEBGPU_FAILURE_KEY = '*';
 let cachedAdapterProbe: Promise<WebGpuDetailedProbeResult> | undefined;
 const failedWebGpuBackends = new Map<string, string>();
 
+/** 规范化适配器故障账本键名；空值归入全局键 `*`。 */
 function normalizeAdapterFailureKey(adapterInfo?: string): string {
     const trimmed = adapterInfo?.trim().toLowerCase();
     return trimmed ? trimmed : GLOBAL_WEBGPU_FAILURE_KEY;
@@ -127,9 +131,11 @@ export function getCachedWebGpuAdapterProbe(
     navigatorOverride?: WebGpuProbeNavigator,
     timeoutMs = DEFAULT_WEBGPU_PROBE_TIMEOUT_MS,
 ): Promise<WebGpuDetailedProbeResult> {
+    // 步骤 1：测试覆盖 navigator 时直接执行独立探测，避免污染全局缓存。
     if (navigatorOverride !== undefined) {
         return probeWebGpuAdapter(navigatorOverride, timeoutMs);
     }
+    // 步骤 2：全局已标记故障时立即短路返回不可用，否则复用进程内缓存探测结果并二次核对适配器故障账本。
     if (isWebGpuBackendFailed()) {
         return Promise.resolve({available: false, f16: false, info: ''});
     }

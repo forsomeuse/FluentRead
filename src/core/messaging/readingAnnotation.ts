@@ -34,8 +34,11 @@ const scheme: Validator<string> = (value): value is string => isNonEmptyString(v
 const requestId: Validator<string> = (value): value is string => typeof value === 'string' && /^[A-Za-z0-9._:-]{1,128}$/u.test(value);
 const isVideoReadingAnnotation = shape<VideoReadingAnnotation>({text: resultText, language, scheme});
 export const isReadingAnnotationInput = shape<ReadingAnnotationInput>({text, language});
+/** 校验批量读音标注请求条数与总字符数上限。 */
 const batchItems: Validator<ReadingAnnotationInput[]> = (value): value is ReadingAnnotationInput[] => {
+  // 步骤 1：检查数组类型及条数上下界。
   if (!Array.isArray(value) || value.length === 0 || value.length > READING_ANNOTATION_BATCH_MAX_ITEMS) return false;
+  // 步骤 2：逐条验证字段并累计总字符数是否超限。
   let total = 0;
   for (const item of value) {
     if (!isReadingAnnotationInput(item)) return false;
@@ -45,6 +48,7 @@ const batchItems: Validator<ReadingAnnotationInput[]> = (value): value is Readin
   return true;
 };
 export const isReadingAnnotationResult: Validator<VideoReadingAnnotation | null> = (value): value is VideoReadingAnnotation | null => value === null || isVideoReadingAnnotation(value);
+/** 校验批量读音标注的单条成功或失败结果对象。 */
 export const isReadingAnnotationBatchItemOutcome: Validator<ReadingAnnotationBatchItemOutcome> = (value): value is ReadingAnnotationBatchItemOutcome =>
   isMessageRecord(value)
   && (value.ok === true
@@ -58,9 +62,11 @@ export const isReadingAnnotationResponse = inferenceResponse(shape<{result: Vide
 export const isReadingAnnotationBatchResponse = inferenceResponse(shape<{results: ReadingAnnotationBatchItemOutcome[]}>({results: isReadingAnnotationBatchResults}));
 export const isReadingAnnotationWorkerRequest = shape<ReadingAnnotationWorkerRequest>({id: isPositiveSafeInteger, text, language});
 export const isReadingAnnotationWorkerBatchRequest = shape<ReadingAnnotationWorkerBatchRequest>({id: isPositiveSafeInteger, items: batchItems});
+/** 校验单条读音标注 Worker 响应。 */
 export const isReadingAnnotationWorkerResponse: Validator<ReadingAnnotationWorkerResponse> = (value): value is ReadingAnnotationWorkerResponse =>
   isMessageRecord(value) && isPositiveSafeInteger(value.id)
   && (value.ok === true ? isReadingAnnotationResult(value.result) : value.ok === false && typeof value.error === 'string');
+/** 校验批量读音标注 Worker 响应。 */
 export const isReadingAnnotationWorkerBatchResponse: Validator<ReadingAnnotationWorkerBatchResponse> = (value): value is ReadingAnnotationWorkerBatchResponse =>
   isMessageRecord(value) && isPositiveSafeInteger(value.id)
   && (value.ok === true ? isReadingAnnotationBatchResults(value.results) : value.ok === false && typeof value.error === 'string');

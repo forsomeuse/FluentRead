@@ -28,6 +28,7 @@ interface DocumentPointerHub {
 
 const hubsByDocument = new WeakMap<Document, DocumentPointerHub>();
 
+/** 清空文档指针 hub 的坐标状态并向全部活跃订阅者广播清空原因。 */
 function clearHub(hub: DocumentPointerHub, reason: DocumentPointerClearReason): void {
     hub.x = Number.NaN;
     hub.y = Number.NaN;
@@ -35,7 +36,9 @@ function clearHub(hub: DocumentPointerHub, reason: DocumentPointerClearReason): 
     for (const subscriber of hub.subscribers) subscriber.onClear?.(reason);
 }
 
+/** 获取或创建文档级共享指针 hub，并在单个 AbortController 下注册全部全局监听。 */
 function getOrCreateHub(doc: Document, win: Window | null): DocumentPointerHub {
+    // 步骤 1：复用已存在 hub，并在首次获得 Window 引用时补挂 blur 监听。
     const existing = hubsByDocument.get(doc);
     if (existing) {
         if (!existing.win && win) {
@@ -44,6 +47,7 @@ function getOrCreateHub(doc: Document, win: Window | null): DocumentPointerHub {
         }
         return existing;
     }
+    // 步骤 2：创建新的 hub 实例与共享 AbortController。
     const controller = new AbortController();
     const hub: DocumentPointerHub = {
         win,
@@ -53,6 +57,7 @@ function getOrCreateHub(doc: Document, win: Window | null): DocumentPointerHub {
         y: Number.NaN,
         known: false,
     };
+    // 步骤 3：注册 capture/passive 指针移动及失焦/离开/隐藏/路由切换清理监听。
     const signal = controller.signal;
     doc.addEventListener('pointermove', (event: PointerEvent) => {
         if (!event.isTrusted) return;
@@ -73,6 +78,7 @@ function getOrCreateHub(doc: Document, win: Window | null): DocumentPointerHub {
     return hub;
 }
 
+/** 当最后一个订阅者退出时中止全部共享监听并移除文档缓存。 */
 function detachHubIfEmpty(doc: Document, hub: DocumentPointerHub): void {
     if (hub.subscribers.size > 0) return;
     hub.controller.abort();
@@ -93,7 +99,9 @@ export function subscribeDocumentPointer(
     subscriber: DocumentPointerSubscriber,
     signal: AbortSignal,
 ): DocumentPointerSubscription {
+    // 步骤 1：若订阅信号已中止，直接返回无副作用空句柄。
     if (signal.aborted) return {getPoint: () => null, clear: () => undefined};
+    // 步骤 2：加入文档共享 hub 并绑定中止退订清理，返回坐标读取与主动清空句柄。
     const hub = getOrCreateHub(doc, win ?? null);
     hub.subscribers.add(subscriber);
     signal.addEventListener('abort', () => {

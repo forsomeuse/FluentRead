@@ -38,6 +38,7 @@ function hasGifThumbnail(overlay: Element, thumbnail: string): boolean {
 
 /** 仅接受已观察到的播放器标识；不把相同样式的说明、字幕或其他标签一起保护。 */
 function computeXGifLabel(element: Element): boolean {
+    // 步骤 1：校验标签类名、交互属性禁忌及完整原生文本等于 GIF。
     if (!element.matches(labelSelector) || interaction.some(attribute => element.hasAttribute(attribute))) return false;
     let text = '', labelNodes = 0;
     for (const node of element.childNodes) {
@@ -50,7 +51,7 @@ function computeXGifLabel(element: Element): boolean {
         else if (node.nodeType !== 1 || !(node as Element).matches(owned)) return false;
     }
     if (text.trim() !== 'GIF') return false;
-    // 与 closest 等价地查找最近覆盖层、main 内 article 和任一保护祖先；超限时放弃匹配。
+    // 步骤 2：有界向上核验覆盖层、播放器容器及 main/article 祖先链。
     let ancestor: Element | null = element, overlay: Element | null = null;
     let ancestorCount = 0, playerReached = false, articleReached = false, inMainArticle = false;
     while (ancestor) {
@@ -63,6 +64,7 @@ function computeXGifLabel(element: Element): boolean {
     }
     const player = overlay?.parentElement;
     if (!overlay || !player || !inMainArticle) return false;
+    // 步骤 3：在播放器直属节点中确认 GIF video 源及海报或覆盖层缩略图。
     const thumbnail = 'https://pbs.twimg.com/tweet_video_thumb/';
     let child = player.firstChild, playerNodes = 0, hasGifVideo = false;
     while (child) {
@@ -81,8 +83,10 @@ function computeXGifLabel(element: Element): boolean {
 
 /** 仅接受已观察到的播放器标识；在同步只读批次内缓存结果以减少重复遍历。 */
 export function isXGifLabel(element: Element): boolean {
+    // 步骤 1：无活动同步缓存时直接计算。
     const active = getActiveDomReadCache();
     if (!active) return computeXGifLabel(element);
+    // 步骤 2：在当前批次 WeakMap 中读取或写入判定结果。
     let entries = gifLabelReadCache.get(active);
     if (!entries) {
         entries = new WeakMap();

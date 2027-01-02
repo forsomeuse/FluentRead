@@ -39,8 +39,11 @@ export type DeltaPatchApplyResult =
 const DANGEROUS_KEYS = new Set(['__proto__', 'prototype', 'constructor']);
 const ID_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,95}$/u;
 
+/** 仅复制白名单内的数据描述符属性，拒绝 Symbol、原型污染键与未知字段。 */
 function readAllowedRecord(value: unknown, allowedKeys: readonly string[]): Record<string, unknown> | null {
+    // 步骤 1：确认普通对象且不含 Symbol 键。
     if (!isPlainRecord(value) || Object.getOwnPropertySymbols(value).length > 0) return null;
+    // 步骤 2：逐键核验安全名称、白名单归属及普通数据属性描述符。
     const result: Record<string, unknown> = {};
     for (const key of Object.getOwnPropertyNames(value)) {
         if (DANGEROUS_KEYS.has(key) || !allowedKeys.includes(key)) return null;
@@ -51,6 +54,7 @@ function readAllowedRecord(value: unknown, allowedKeys: readonly string[]): Reco
     return result;
 }
 
+/** 解析并去重受数量与格式限制的规则或模板 ID 列表。 */
 function parseIdList(value: unknown, maxItems: number): string[] | null {
     if (!Array.isArray(value) || value.length > maxItems) return null;
     const result: string[] = [];
@@ -61,13 +65,16 @@ function parseIdList(value: unknown, maxItems: number): string[] | null {
     return [...new Set(result)];
 }
 
+/** 使用循环引用跟踪栈递归生成键名排序稳定的规范 JSON 字符串。 */
 function canonicalizeJsonValueWithSeen(value: unknown, seen: WeakSet<object>): string {
+    // 步骤 1：非对象值直接走原生 JSON.stringify。
     if (value && typeof value === 'object') {
         if (seen.has(value)) {
             throw new TypeError('Converting circular structure to canonical JSON');
         }
         seen.add(value);
         try {
+            // 步骤 2：数组保留顺序并归一化 undefined；对象按键名字典序排序输出。
             if (Array.isArray(value)) {
                 return `[${value.map((item) => (item === undefined ? 'null' : canonicalizeJsonValueWithSeen(item, seen))).join(',')}]`;
             }
@@ -102,6 +109,7 @@ export async function computeCanonicalPackSha256(
 
 /** 按白名单严格校验语义差分补丁结构，拒绝未知字段、原型污染与非法版本递进。 */
 export function parseSiteRuleDiffPatch(value: unknown): SiteRuleDiffPatch | null {
+    // 步骤 1：白名单提取字段并校验补丁格式、版本递进与双端 SHA-256。
     const data = readAllowedRecord(value, [
         'format',
         'fromRevision',
@@ -133,6 +141,7 @@ export function parseSiteRuleDiffPatch(value: unknown): SiteRuleDiffPatch | null
         toPackSha256: data.toPackSha256,
     };
 
+    // 步骤 2：校验待移除的模板与规则 ID 集合。
     if (data.removeProfileIds !== undefined) {
         const ids = parseIdList(data.removeProfileIds, SITE_RULE_LIMITS.profiles);
         if (!ids) return null;
@@ -145,6 +154,7 @@ export function parseSiteRuleDiffPatch(value: unknown): SiteRuleDiffPatch | null
         patch.removeRuleIds = ids;
     }
 
+    // 步骤 3：校验待新增或更新的模板及去重后的规则数组。
     if (data.upsertProfiles !== undefined) {
         if (!isPlainRecord(data.upsertProfiles)
             || Object.getOwnPropertySymbols(data.upsertProfiles).length > 0
@@ -181,6 +191,7 @@ export async function createSiteRuleDiffPatch(
     toRevision: number,
     subtle: SubtleCrypto | null | undefined = globalThis.crypto?.subtle,
 ): Promise<SiteRuleDiffPatch | null> {
+    // 步骤 1：校验版本号递进并计算基线包与目标包的规范 SHA-256。
     if (!Number.isSafeInteger(fromRevision) || fromRevision < 1
         || !Number.isSafeInteger(toRevision) || toRevision <= fromRevision) {
         return null;
@@ -191,6 +202,7 @@ export async function createSiteRuleDiffPatch(
     ]);
     if (!fromPackSha256 || !toPackSha256) return null;
 
+    // 步骤 2：计算模板与规则两层的增删改最小集合并组装补丁对象。
     const baseProfiles = basePack.profiles ?? {};
     const nextProfiles = nextPack.profiles ?? {};
     const removeProfileIds = Object.keys(baseProfiles).filter((id) => !Object.hasOwn(nextProfiles, id));
@@ -236,6 +248,7 @@ export async function applySiteRuleDiffPatch(
     rawPatch: unknown,
     subtle: SubtleCrypto | null | undefined = globalThis.crypto?.subtle,
 ): Promise<DeltaPatchApplyResult> {
+    // 步骤 1：严格解析补丁并校验基线包 SHA-256 一致性。
     const patch = parseSiteRuleDiffPatch(rawPatch);
     if (!patch) return {ok: false, reason: 'invalid-patch'};
 
@@ -243,6 +256,7 @@ export async function applySiteRuleDiffPatch(
     if (!baseSha256) return {ok: false, reason: 'crypto-unavailable'};
     if (baseSha256 !== patch.fromPackSha256) return {ok: false, reason: 'base-hash-mismatch'};
 
+    // 步骤 2：在深拷贝上应用模板与规则的增删改操作，保持输入基线不可变。
     const nextProfiles: Record<string, SiteRecipe> = JSON.parse(JSON.stringify(basePack.profiles ?? {})) as Record<string, SiteRecipe>;
     for (const removedId of patch.removeProfileIds ?? []) {
         delete nextProfiles[removedId];
@@ -266,6 +280,7 @@ export async function applySiteRuleDiffPatch(
         ? {version: 1, profiles: nextProfiles, rules: [...mergedRules.values()]}
         : {version: 1, rules: [...mergedRules.values()]};
 
+    // 步骤 3：双重校验合并结果 Schema 与目标 SHA-256。
     const parsed = parseSiteRulePack(candidatePack);
     if (!parsed.ok) return {ok: false, reason: 'invalid-result-pack'};
 

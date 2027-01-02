@@ -38,7 +38,9 @@ export function emptyCorrectionSnapshot(): PersonalCorrectionSnapshot {
     return {state: emptyCorrectionState(), undo: []};
 }
 
+/** 校验个人校订快照及其有限撤销栈的格式、记录归属与撤销令牌唯一性。 */
 export function validateCorrectionSnapshot(value: unknown): PersonalCorrectionSnapshot {
+    // 步骤 1：校验对象形态与撤销栈长度上限，并嵌套校验 state 与每条撤销记录。
     const raw = correctionObject(value);
     if (!Array.isArray(raw.undo) || raw.undo.length > PERSONAL_CORRECTION_UNDO_LIMIT) {
         throw new PersonalCorrectionError('校订撤销格式无效');
@@ -56,6 +58,7 @@ export function validateCorrectionSnapshot(value: unknown): PersonalCorrectionSn
             return {token: correctionId(entry.token), id, before, after};
         }),
     };
+    // 步骤 2：拒绝重复撤销令牌，保证按 token 回滚具备唯一性。
     if (new Set(snapshot.undo.map(entry => entry.token)).size !== snapshot.undo.length) {
         throw new PersonalCorrectionError('校订撤销标识重复');
     }

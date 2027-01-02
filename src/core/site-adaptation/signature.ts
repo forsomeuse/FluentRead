@@ -45,6 +45,7 @@ export interface VerifyRulePackSignatureOptions {
 
 /** 严格解码标准 base64 或 base64url 字符串为字节数组，拒绝混用字符集、非法填充与非规范尾位。 */
 function decodeBase64OrBase64Url(value: unknown, maxDecodedBytes: number): Uint8Array<ArrayBuffer> | null {
+    // 步骤 1：拒绝混用标准/URL 字符集并补齐合法 Base64 填充。
     if (typeof value !== 'string' || value.length === 0) return null;
     const hasStandardChars = /[+/]/u.test(value);
     const hasUrlChars = /[-_]/u.test(value);
@@ -56,6 +57,7 @@ function decodeBase64OrBase64Url(value: unknown, maxDecodedBytes: number): Uint8
     const padded = remainder === 0 ? normalized : normalized + '='.repeat(4 - remainder);
     if (!STANDARD_BASE64_RE.test(padded)) return null;
 
+    // 步骤 2：执行规范性回环校验并转换为定长字节数组。
     const decoded = atob(padded);
     if (decoded.length > maxDecodedBytes || btoa(decoded) !== padded) {
         return null;
@@ -67,7 +69,9 @@ function decodeBase64OrBase64Url(value: unknown, maxDecodedBytes: number): Uint8
     return bytes;
 }
 
+/** 从 PEM 块或裸 base64/base64url 公钥字符串提取 SPKI 字节数组。 */
 function extractSpkiKeyBytes(rawKey: string): Uint8Array<ArrayBuffer> | null {
+    // 步骤 1：剥离首尾空白，若为标准 PEM 公钥块则去除头尾与换行。
     const trimmed = rawKey.trim();
     if (!trimmed) return null;
     if (trimmed.startsWith(PEM_PUBLIC_KEY_HEADER) && trimmed.endsWith(PEM_PUBLIC_KEY_FOOTER)) {
@@ -76,10 +80,13 @@ function extractSpkiKeyBytes(rawKey: string): Uint8Array<ArrayBuffer> | null {
             .replace(/\s+/gu, '');
         return decodeBase64OrBase64Url(body, MAX_SPKI_PUBLIC_KEY_BYTES);
     }
+    // 步骤 2：非 PEM 形式直接按 base64/base64url 规范解码。
     return decodeBase64OrBase64Url(trimmed, MAX_SPKI_PUBLIC_KEY_BYTES);
 }
 
+/** 递归生成确定性规范 JSON 字符串，拒绝循环引用、非有限数值与非普通对象原型。 */
 function canonicalizeJsonValue(value: unknown, seen: Set<object>): string | null {
+    // 步骤 1：处理基础类型并拦截循环引用。
     if (value === null) return 'null';
     if (typeof value === 'boolean' || typeof value === 'string') return JSON.stringify(value);
     if (typeof value === 'number') return Number.isFinite(value) ? JSON.stringify(value) : null;
@@ -88,6 +95,7 @@ function canonicalizeJsonValue(value: unknown, seen: Set<object>): string | null
     if (seen.has(value)) return null;
     seen.add(value);
     try {
+        // 步骤 2：数组保序递归序列化，普通对象按字典序排列键名并跳过 undefined。
         if (Array.isArray(value)) {
             const parts: string[] = [];
             for (const item of value) {
@@ -131,6 +139,7 @@ export async function importEcdsaPublicKey(
     publicKey: string | CryptoKey,
     subtle: SubtleCrypto | null | undefined = globalThis.crypto?.subtle,
 ): Promise<CryptoKey | null> {
+    // 步骤 1：已传入 CryptoKey 对象时核验其为可验证的 ECDSA P-256 公钥。
     if (typeof publicKey !== 'string') {
         if (!publicKey || typeof publicKey !== 'object') return null;
         const candidate = publicKey as {
@@ -145,6 +154,7 @@ export async function importEcdsaPublicKey(
             && candidate.usages.includes('verify');
         return isValidCryptoKey ? publicKey : null;
     }
+    // 步骤 2：字符串公钥经 SPKI 字节解码后通过 SubtleCrypto 导入为只读验签密钥。
     if (!subtle) return null;
     const spkiBytes = extractSpkiKeyBytes(publicKey);
     if (!spkiBytes) return null;
@@ -166,6 +176,7 @@ export async function verifyRulePackSignature(
     envelope: RulePackSignatureEnvelope,
     options: VerifyRulePackSignatureOptions,
 ): Promise<RulePackSignatureVerificationResult> {
+    // 步骤 1：校验 WebCrypto 可用性、keyId 格式及受信密钥表命中情况。
     const subtle = options.subtle === undefined ? globalThis.crypto?.subtle : options.subtle;
     if (!subtle) {
         return {ok: false, code: 'crypto-unavailable', reason: 'crypto-unavailable'};
@@ -179,6 +190,7 @@ export async function verifyRulePackSignature(
     if (keyEntry === undefined) {
         return {ok: false, code: 'unknown-key-id', reason: `unknown-key-id:${envelope.keyId}`};
     }
+    // 步骤 2：规范化载荷、解码 64 字节原始签名并导入对应 ECDSA 公钥。
     const canonicalPayload = canonicalizeRulePackPayload(envelope.payload);
     if (!canonicalPayload) {
         return {ok: false, code: 'invalid-payload', reason: 'invalid-payload'};
@@ -191,6 +203,7 @@ export async function verifyRulePackSignature(
     if (!cryptoKey) {
         return {ok: false, code: 'invalid-public-key', reason: 'invalid-public-key'};
     }
+    // 步骤 3：拼接域分隔上下文后执行 ECDSA P-256 + SHA-256 验签。
     const context = options.signingContext ?? RULE_PACK_SIGNING_CONTEXT;
     const payloadBytes = textEncoder.encode(context + canonicalPayload);
     try {

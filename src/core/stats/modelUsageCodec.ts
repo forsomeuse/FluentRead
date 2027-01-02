@@ -1,7 +1,7 @@
 /**
  * @file src/core/stats/modelUsageCodec.ts
- * 文件职责：实现模型用量 v2 的 19 元无损汇总元组编解码、精简 2 索引调用事件压缩解包、事件相等比对及 v1 备份文件解析校验。
- * 主要内容：提供事件白名单校验、压缩与解包、单次请求输出速度判定、19 元汇总元组原地折叠与合并、兼容现有完整备份的 v1 传输文档校验与转换，以及旧版 DB 记录迁移转换。
+ * 文件职责：实现模型用量 v2 调用事件白名单校验、精简短键编解码、相等比对、v1 备份文件解析校验及旧版 DB 记录迁移转换。
+ * 主要内容：重新导出 modelUsageTuples 中的全部元组常量与折叠操作；提供 CompactModelUsageEvent 契约、事件归一化与零分配比对、压缩与解包、v1 传输文档严格解析及旧版迁移函数。
  * 模块边界：本文件只处理纯数据校验与编解码，不访问 IndexedDB、浏览器 runtime、配置或供应商网络协议。
  */
 
@@ -35,50 +35,18 @@ import {
     type StoredModelUsageEvent,
 } from './modelUsageTypes';
 
-/** 19 元模型用量汇总元组索引：精确保留所有可加充分统计量，突破 1,000 条日志上限的 30/90 天历史丢失。 */
-export const USAGE_TUPLE = {
-    REQ: 0,
-    OK: 1,
-    ERR: 2,
-    TIMEOUT: 3,
-    CANCEL: 4,
-    DUR_MS: 5,
-    REPORTED_REQ: 6,
-    IN_TOK: 7,
-    OUT_TOK: 8,
-    TOT_TOK: 9,
-    CACHE_READ_TOK: 10,
-    CACHE_WRITE_TOK: 11,
-    REASON_TOK: 12,
-    CACHE_REP_REQ: 13,
-    CACHE_HIT_REQ: 14,
-    CACHE_ELIG_IN: 15,
-    SPEED_REQ: 16,
-    SPEED_DUR_MS: 17,
-    SPEED_OUT_TOK: 18,
-} as const;
-export const USAGE_TUPLE_LENGTH = 19 as const;
-
-export type PackedModelUsageTuple = [
-    number, number, number, number, number,
-    number, number, number, number, number,
-    number, number, number, number, number,
-    number, number, number, number,
-];
-
-export interface PackedModelUsageHourlyRollup {
-    h: number;
-    s: string;
-    m: string;
-    v: PackedModelUsageTuple;
-}
-
-export interface PackedModelUsageDailyRollup {
-    d: number;
-    s: string;
-    m: string;
-    v: PackedModelUsageTuple;
-}
+export {
+    cloneUsageTuple,
+    createEmptyUsageTuple,
+    foldModelUsageEventIntoTuple,
+    mergeModelUsageTuples,
+    requestOutputTokensPerSecond,
+    USAGE_TUPLE,
+    USAGE_TUPLE_LENGTH,
+    type PackedModelUsageDailyRollup,
+    type PackedModelUsageHourlyRollup,
+    type PackedModelUsageTuple,
+} from './modelUsageTuples';
 
 /** 落盘在 IndexedDB events 表的紧凑事件记录（仅建 &id 与 [t+id] 两个索引，移除 7 个冗余索引）。 */
 export interface CompactModelUsageEvent {
@@ -122,43 +90,9 @@ const TRANSFER_EVENT_KEYS = new Set([
     'statusCode',
 ]);
 
-export function createEmptyUsageTuple(): PackedModelUsageTuple {
-    return [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
-}
-
-export function cloneUsageTuple(source?: readonly number[]): PackedModelUsageTuple {
-    const next = createEmptyUsageTuple();
-    if (source) {
-        for (let index = 0; index < USAGE_TUPLE_LENGTH; index += 1) {
-            const value = source[index];
-            next[index] = typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : 0;
-        }
-    }
-    return next;
-}
-
-/** 输出速度包含首字等待与传输耗时；失败、缺失输出或无效耗时均不参与。 */
-export function requestOutputTokensPerSecond(event: Pick<
-    ModelUsageEvent,
-    'outcome' | 'usageAvailability' | 'outputTokens' | 'durationMs'
->): number | null {
-    if (
-        event.outcome !== 'success'
-        || event.usageAvailability !== 'reported'
-        || typeof event.outputTokens !== 'number'
-        || !Number.isSafeInteger(event.outputTokens)
-        || event.outputTokens < 0
-        || !Number.isFinite(event.durationMs)
-        || event.durationMs <= 0
-    ) {
-        return null;
-    }
-    const speed = event.outputTokens / event.durationMs * 1_000;
-    return Number.isFinite(speed) ? speed : null;
-}
-
 /** 白名单归一化模型用量事件，拒绝原文、URL、凭据或非法 Token 关系。 */
 export function normalizeStoredModelUsageEvent(event: ModelUsageEvent): StoredModelUsageEvent {
+    // 步骤 1：校验对象形状、版本号以及用途/结果/可用性枚举。
     if (!event || typeof event !== 'object' || Array.isArray(event)) {
         throw new TypeError('模型用量事件必须是对象');
     }
@@ -179,6 +113,7 @@ export function normalizeStoredModelUsageEvent(event: ModelUsageEvent): StoredMo
     const configuredModel = normalizeIdentifier(event.configuredModel || 'unknown', '模型用量事件 configuredModel');
     const actualModel = optionalIdentifier(event.actualModel, '模型用量事件 actualModel');
 
+    // 步骤 2：校验全部可选 Token 与 HTTP 状态码，并核验 reported/unreported 与缓存一致性约束。
     const inputTokens = optionalSafeCount(event.inputTokens, '模型用量事件 inputTokens');
     const outputTokens = optionalSafeCount(event.outputTokens, '模型用量事件 outputTokens');
     const totalTokens = optionalSafeCount(event.totalTokens, '模型用量事件 totalTokens');
@@ -213,6 +148,7 @@ export function normalizeStoredModelUsageEvent(event: ModelUsageEvent): StoredMo
         throw new TypeError('模型用量事件缓存 Token 不能超过输入 Token');
     }
 
+    // 步骤 3：组装仅包含白名单字段与派生 `model` 的标准事件。
     return {
         id: normalizeStrictEventId(event.id, 'usage', '模型用量事件 id'),
         schemaVersion: MODEL_USAGE_SCHEMA_VERSION,
@@ -240,7 +176,8 @@ export function isSameStoredModelUsageEvent(
     left: StoredModelUsageEvent,
     right: StoredModelUsageEvent,
 ): boolean {
-    return left.id === right.id
+    // 步骤 1：逐项比对标识、时间戳、服务/模型及枚举字段。
+    const baseMatch = left.id === right.id
         && left.startedAt === right.startedAt
         && left.durationMs === right.durationMs
         && left.serviceId === right.serviceId
@@ -249,8 +186,10 @@ export function isSameStoredModelUsageEvent(
         && left.model === right.model
         && left.purpose === right.purpose
         && left.outcome === right.outcome
-        && left.usageAvailability === right.usageAvailability
-        && left.inputTokens === right.inputTokens
+        && left.usageAvailability === right.usageAvailability;
+    if (!baseMatch) return false;
+    // 步骤 2：逐项比对全部可选 Token 与 HTTP 状态码字段。
+    return left.inputTokens === right.inputTokens
         && left.outputTokens === right.outputTokens
         && left.totalTokens === right.totalTokens
         && left.cachedInputTokens === right.cachedInputTokens
@@ -259,58 +198,10 @@ export function isSameStoredModelUsageEvent(
         && left.statusCode === right.statusCode;
 }
 
-/** 原地把单条规范化事件折叠进 19 元模型用量汇总元组。 */
-export function foldModelUsageEventIntoTuple(
-    tuple: PackedModelUsageTuple,
-    event: StoredModelUsageEvent,
-): void {
-    tuple[USAGE_TUPLE.REQ] += 1;
-    if (event.outcome === 'success') tuple[USAGE_TUPLE.OK] += 1;
-    else if (event.outcome === 'error') tuple[USAGE_TUPLE.ERR] += 1;
-    else if (event.outcome === 'timeout') tuple[USAGE_TUPLE.TIMEOUT] += 1;
-    else tuple[USAGE_TUPLE.CANCEL] += 1;
-
-    tuple[USAGE_TUPLE.DUR_MS] += event.durationMs;
-
-    if (event.usageAvailability === 'reported') {
-        tuple[USAGE_TUPLE.REPORTED_REQ] += 1;
-        const inputTokens = event.inputTokens ?? 0;
-        const outputTokens = event.outputTokens ?? 0;
-        const totalTokens = event.totalTokens ?? 0;
-        tuple[USAGE_TUPLE.IN_TOK] += inputTokens;
-        tuple[USAGE_TUPLE.OUT_TOK] += outputTokens;
-        tuple[USAGE_TUPLE.TOT_TOK] += totalTokens;
-        tuple[USAGE_TUPLE.CACHE_WRITE_TOK] += event.cacheWriteTokens ?? 0;
-        tuple[USAGE_TUPLE.REASON_TOK] += event.reasoningTokens ?? 0;
-
-        if (event.cachedInputTokens !== undefined) {
-            tuple[USAGE_TUPLE.CACHE_READ_TOK] += event.cachedInputTokens;
-            tuple[USAGE_TUPLE.CACHE_REP_REQ] += 1;
-            if (event.cachedInputTokens > 0) tuple[USAGE_TUPLE.CACHE_HIT_REQ] += 1;
-            tuple[USAGE_TUPLE.CACHE_ELIG_IN] += inputTokens;
-        }
-    }
-
-    if (requestOutputTokensPerSecond(event) !== null) {
-        tuple[USAGE_TUPLE.SPEED_REQ] += 1;
-        tuple[USAGE_TUPLE.SPEED_DUR_MS] += event.durationMs;
-        tuple[USAGE_TUPLE.SPEED_OUT_TOK] += event.outputTokens!;
-    }
-}
-
-/** 原地合并两个 19 元模型用量汇总元组。 */
-export function mergeModelUsageTuples(
-    target: PackedModelUsageTuple,
-    source: readonly number[],
-): void {
-    for (let index = 0; index < USAGE_TUPLE_LENGTH; index += 1) {
-        target[index] += source[index] ?? 0;
-    }
-}
-
 /** 把标准事件压缩为短键存储记录。 */
 export function packModelUsageEvent(event: StoredModelUsageEvent): CompactModelUsageEvent {
-    return {
+    // 步骤 1：将枚举值压缩为数组下标并保留基础字段。
+    const packed: CompactModelUsageEvent = {
         id: event.id,
         t: event.startedAt,
         d: event.durationMs,
@@ -321,21 +212,25 @@ export function packModelUsageEvent(event: StoredModelUsageEvent): CompactModelU
         p: MODEL_USAGE_PURPOSES.indexOf(event.purpose),
         o: MODEL_USAGE_OUTCOMES.indexOf(event.outcome),
         a: MODEL_USAGE_AVAILABILITIES.indexOf(event.usageAvailability),
-        ...(event.inputTokens !== undefined ? {it: event.inputTokens} : {}),
-        ...(event.outputTokens !== undefined ? {ot: event.outputTokens} : {}),
-        ...(event.totalTokens !== undefined ? {tt: event.totalTokens} : {}),
-        ...(event.cachedInputTokens !== undefined ? {cr: event.cachedInputTokens} : {}),
-        ...(event.cacheWriteTokens !== undefined ? {cw: event.cacheWriteTokens} : {}),
-        ...(event.reasoningTokens !== undefined ? {rt: event.reasoningTokens} : {}),
-        ...(event.statusCode !== undefined ? {sc: event.statusCode} : {}),
     };
+    // 步骤 2：仅在字段存在时附加可选 Token 与状态码短键。
+    if (event.inputTokens !== undefined) packed.it = event.inputTokens;
+    if (event.outputTokens !== undefined) packed.ot = event.outputTokens;
+    if (event.totalTokens !== undefined) packed.tt = event.totalTokens;
+    if (event.cachedInputTokens !== undefined) packed.cr = event.cachedInputTokens;
+    if (event.cacheWriteTokens !== undefined) packed.cw = event.cacheWriteTokens;
+    if (event.reasoningTokens !== undefined) packed.rt = event.reasoningTokens;
+    if (event.statusCode !== undefined) packed.sc = event.statusCode;
+    return packed;
 }
 
 /** 把短键存储记录解包为标准事件对象。 */
 export function unpackModelUsageEvent(record: CompactModelUsageEvent): StoredModelUsageEvent {
+    // 步骤 1：按枚举下标还原用途、结果与可用性，缺失越界时采用安全默认值。
     const purpose: ModelUsagePurpose = MODEL_USAGE_PURPOSES[record.p] ?? 'translation';
     const outcome: ModelUsageOutcome = MODEL_USAGE_OUTCOMES[record.o] ?? 'success';
     const usageAvailability: ModelUsageAvailability = MODEL_USAGE_AVAILABILITIES[record.a] ?? 'unreported';
+    // 步骤 2：重组完整标准事件对象并恢复可选明细字段。
     return {
         id: record.id,
         schemaVersion: MODEL_USAGE_SCHEMA_VERSION,
@@ -367,11 +262,13 @@ export function toModelUsageTransferEvent(event: StoredModelUsageEvent): ModelUs
     };
 }
 
+/** 断言对象仅包含白名单键名，拦截未知或冗余注入字段。 */
 function assertOnlyKeys(record: Record<string, unknown>, allowed: ReadonlySet<string>, label: string): void {
     const unknownKey = Object.keys(record).find((key) => !allowed.has(key));
     if (unknownKey) throw new TypeError(`${label} 包含不支持的字段 ${unknownKey}`);
 }
 
+/** 计算值经 JSON 序列化后的 UTF-8 字节长度，无法序列化时抛出 TypeError。 */
 export function serializedUtf8ByteLength(value: unknown): number {
     try {
         return new TextEncoder().encode(JSON.stringify(value)).byteLength;
@@ -382,6 +279,7 @@ export function serializedUtf8ByteLength(value: unknown): number {
 
 /** 严格校验 v1 模型用量导入文档，任一非法项都会在事务前拒绝整份文件。 */
 export function parseModelUsageTransferDocument(value: unknown): ModelUsageTransferDocument {
+    // 步骤 1：校验顶层对象形状、键白名单、字节上限、格式标识与版本。
     if (!isPlainRecord(value)) throw new TypeError('模型用量导入文件必须是对象');
     assertOnlyKeys(value, TRANSFER_DOCUMENT_KEYS, '模型用量导入文件');
     if (serializedUtf8ByteLength(value) > MODEL_USAGE_TRANSFER_MAX_BYTES) {
@@ -389,12 +287,14 @@ export function parseModelUsageTransferDocument(value: unknown): ModelUsageTrans
     }
     if (value.format !== MODEL_USAGE_TRANSFER_FORMAT) throw new TypeError('模型用量导入文件类型无效');
     if (value.version !== MODEL_USAGE_TRANSFER_VERSION) throw new TypeError('模型用量导入文件版本不受支持');
+    // 步骤 2：校验导出时间戳与事件数组长度上限。
     const exportedAt = assertFiniteNonNegative(value.exportedAt, '模型用量导入文件 exportedAt', STATS_MAX_TIMESTAMP);
     if (!Array.isArray(value.events)) throw new TypeError('模型用量导入文件 events 必须是数组');
     if (value.events.length > MODEL_USAGE_TRANSFER_MAX_EVENTS) {
         throw new TypeError(`模型用量导入文件最多包含 ${MODEL_USAGE_TRANSFER_MAX_EVENTS} 条事件`);
     }
 
+    // 步骤 3：逐条严格验证白名单字段、稳定 ID 与 v1 版本并归一化为传输事件。
     const events = value.events.map((candidate, index) => {
         if (!isPlainRecord(candidate)) throw new TypeError(`模型用量导入事件 ${index + 1} 必须是对象`);
         assertOnlyKeys(candidate, TRANSFER_EVENT_KEYS, `模型用量导入事件 ${index + 1}`);
